@@ -35,18 +35,7 @@ namespace TcgBattle.UI
             stackGroup.interactable = false;
             stackGroup.blocksRaycasts = false;
 
-            var cardSize = new Vector2(132f, 178f);
-            var under = CardBackVisual.Create(_stack, "DeckUnder", cardSize);
-            under.anchoredPosition = new Vector2(-10f, 10f);
-            under.localRotation = Quaternion.Euler(0f, 0f, -5f);
-
-            var middle = CardBackVisual.Create(_stack, "DeckMiddle", cardSize);
-            middle.anchoredPosition = new Vector2(-5f, 5f);
-            middle.localRotation = Quaternion.Euler(0f, 0f, -2f);
-
-            var top = CardBackVisual.Create(_stack, "DeckTop", cardSize);
-            top.anchoredPosition = Vector2.zero;
-            top.localRotation = Quaternion.Euler(0f, 0f, 2f);
+            CardBackVisual.Create(_stack, "Deck back", new Vector2(124f, 174f));
 
             BuildCounter(root);
             SetCount(0);
@@ -74,8 +63,8 @@ namespace TcgBattle.UI
             chipRt.SetParent(root, false);
             chipRt.anchorMin = chipRt.anchorMax = new Vector2(0.5f, 0.5f);
             chipRt.pivot = new Vector2(0.5f, 0.5f);
-            chipRt.sizeDelta = new Vector2(96f, 24f);
-            chipRt.anchoredPosition = new Vector2(0f, -82f);
+            chipRt.sizeDelta = new Vector2(78f, 19f);
+            chipRt.anchoredPosition = new Vector2(0f, -100f);
 
             var bg = chipGo.GetComponent<Image>();
             bg.sprite = UiSpriteFactory.Rounded;

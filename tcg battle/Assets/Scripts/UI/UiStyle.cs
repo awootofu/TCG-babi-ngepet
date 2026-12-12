@@ -132,16 +132,7 @@ namespace TcgBattle.UI
             return null;
         }
 
-        /// <summary>
-        /// One-shot supports are effects, not passive bench/hand cards. The data enum is
-        /// the source of truth; display names are never inspected.
-        /// </summary>
-        public static bool IsOneShotSupport(CardInstance card)
-        {
-            return card != null && card.IsSupport && card.Support != null &&
-                (card.Support.effect == SupportEffect.KucingLiarSingleShot ||
-                 card.Support.effect == SupportEffect.PunarmaJumatLegiSingleShot);
-        }
+        public static bool IsOneShotSupport(CardInstance card) => BattleManager.IsOneShotSupport(card);
 
         public static string SupportLabel(CardInstance card)
         {

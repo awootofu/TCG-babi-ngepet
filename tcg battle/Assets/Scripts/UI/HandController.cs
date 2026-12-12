@@ -17,7 +17,7 @@ namespace TcgBattle.UI
     {
         [Header("Hand layout")]
         public float cardWidth = 176f;
-        public float cardHeight = 236f;
+        public float cardHeight = 246f;
         public float maxSpread = 1450f;         // total row width before cards overlap harder
         public float rotationPerCard = 2.4f;    // degrees at the edges
         public float liftPerCard = 5f;          // parabolic arc
@@ -51,7 +51,7 @@ namespace TcgBattle.UI
         // reference-scale card sizing (canvas height 1080); cardWidth/cardHeight hold the
         // currently applied (scaled) values used for fan layout
         private Vector2 _baseCard;
-        private float _baseSpread, _baseLift, _baseSelLift, _baseHoverLift, _baseEligibleLift;
+        private float _boardScale = 1f;
         private float _viewportWidth;      // 0 = use maxSpread unchanged
 
         public IReadOnlyList<CardView> Views => _views;
@@ -62,39 +62,21 @@ namespace TcgBattle.UI
                 return;
             _rect = (RectTransform)transform;
             _baseCard = new Vector2(cardWidth, cardHeight);
-            _baseSpread = maxSpread;
-            _baseLift = liftPerCard;
-            _baseSelLift = selectedLift;
-            _baseHoverLift = hoverLift;
-            _baseEligibleLift = eligibleLift;
         }
 
-        /// <summary>Apply a uniform layout scale (canvas height / 1080) to the fan.</summary>
-        public void SetScale(float k)
+        public void SetBoardFan(float width, float spread)
         {
             Ensure();
-            cardWidth = _baseCard.x * k;
-            cardHeight = _baseCard.y * k;
-            maxSpread = _baseSpread * k;
-            liftPerCard = _baseLift * k;
-            selectedLift = _baseSelLift * k;
-            hoverLift = _baseHoverLift * k;
-            eligibleLift = _baseEligibleLift * k;
-            Layout(_hasLaidOut);
-        }
-
-        /// <summary>
-        /// Clamp the fan to the usable middle of a wider/narrower landscape window.
-        /// The side insets keep the right-rail stamina badge and the left info rail clear.
-        /// </summary>
-        public void SetViewportWidth(float width)
-        {
-            Ensure();
-            width = Mathf.Max(0f, width);
-            if (Mathf.Abs(width - _viewportWidth) < 0.5f)
-                return;
-            _viewportWidth = width;
-            Layout(_hasLaidOut);
+            _boardScale = width / _baseCard.x;
+            cardWidth = width;
+            cardHeight = _baseCard.y * _boardScale;
+            _viewportWidth = spread;
+            maxSpread = spread;
+            rotationPerCard = 15f;
+            liftPerCard = -17f * _boardScale;
+            foreach (var view in _views)
+                view.ApplyScale(_boardScale);
+            Layout(false);
         }
 
         public void SetClickHandler(Action<CardView> onClick)
@@ -234,7 +216,7 @@ namespace TcgBattle.UI
 
             // apply the current layout scale to every card's internal rects
             foreach (var v in _views)
-                v.ApplyScale(CardView.GlobalScale);
+                v.ApplyScale(_boardScale);
 
             Layout(_hasLaidOut);
             _hasLaidOut = true;

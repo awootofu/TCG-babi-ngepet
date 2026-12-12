@@ -13,106 +13,104 @@ MonoBehaviour:
   m_Name: CardDatabase
   m_EditorClassIdentifier: 
   battleCards:
-  - id: BN
-    displayName: Babi Ngepet
+  - id: 'BN'
+    displayName: 'Babi Ngepet'
     element: 0
-    artResource: Cards/Babi Ngepet
+    artResource: 'Cards/Babi Ngepet'
     maxHp: 200
-    attack: 80
-    attackName: Mencuri Kekayaan
-    attackEffectText: Lempar koin. Jika hasilnya gambar, curi 1 Energi dari lawan.
-    passiveText: 
+    attack: 60
+    attackName: 'Mencuri Kekayaan'
+    attackEffectText: 'Lempar koin. Jika hasilnya gambar, curi 1 Energi dari lawan.'
     attackEnergyCost: 1
-    retreatEnergyCost: 1
-  - id: PK
-    displayName: Pak Karta
+    retreatEnergyCost: 0
+  - id: 'PK'
+    displayName: 'Pak Karta'
     element: 0
-    artResource: Cards/Pak Karta
+    artResource: 'Cards/Pak Karta'
     maxHp: 150
     attack: 20
-    attackName: Ingin Kaya
-    attackEffectText: Ambil 1 kartu dari draw pile.
-    passiveText: 
+    attackName: 'Ingin Kaya'
+    attackEffectText: 'Ambil 1 kartu dari draw pile.'
+    passiveText: 'Kemanusiaan: Mbok Sumi harus ada di Cadangan untuk berubah wujud.'
     attackEnergyCost: 1
-    retreatEnergyCost: 1
-  - id: SB
-    displayName: Siluman Babi
+    retreatEnergyCost: 0
+  - id: 'SB'
+    displayName: 'Siluman Babi'
     element: 0
-    artResource: Cards/Siluman Babi
+    artResource: 'Cards/Siluman Babi'
     maxHp: 300
     attack: 120
-    attackName: Hilang Kemanusiaan
-    attackEffectText: Serangan ini juga memberikan 30 damage kepada diri sendiri.
-    passiveText: 
-    attackEnergyCost: 1
-    retreatEnergyCost: 2
-  - id: WD
-    displayName: Warga Desa
+    attackName: 'Membabi Buta'
+    attackEffectText: 'Serangan ini juga memberikan 80 damage kepada diri sendiri.'
+    attackEnergyCost: 2
+    retreatEnergyCost: 0
+    alternateAttackName: 'Mencuri Kekayaan'
+    alternateAttack: 40
+    alternateAttackEnergyCost: 1
+    alternateAttackEffectText: 'Lempar koin. Jika hasilnya gambar, curi 1 Energi dari lawan.'
+  - id: 'WD'
+    displayName: 'Warga Desa'
     element: 1
-    artResource: Cards/Warga Evo 1
-    maxHp: 150
-    attack: 30
-    attackName: Serang Balik
-    attackEffectText: 
-    passiveText: 
-    attackEnergyCost: 1
-    retreatEnergyCost: 1
-  - id: PO
-    displayName: Pasukan Obor
-    element: 1
-    artResource: Cards/Warga Evo 2
+    artResource: 'Cards/Warga Evo 1'
     maxHp: 200
-    attack: 45
-    attackName: Obor Api
-    attackEffectText: Dapatkan 1 energi.
-    passiveText: 
+    attack: 20
+    attackName: 'Pukul'
+    attackEffectText: ''
     attackEnergyCost: 1
-    retreatEnergyCost: 1
-  - id: AW
-    displayName: Amukan Warga
+    retreatEnergyCost: 0
+  - id: 'PO'
+    displayName: 'Pasukan Obor'
     element: 1
-    artResource: Cards/Warga Evo 3
+    artResource: 'Cards/Warga Evo 2'
     maxHp: 220
-    attack: 75
-    attackName: Balas Dendam
-    attackEffectText: Serangan ini juga memberikan 20 damage kepada Mbok Sumi di
-      Cadangan lawan.
-    passiveText: 'Amarah: Menyembuhkan darah sebanyak 20 HP setiap giliran.'
+    attack: 45
+    attackName: 'Obor Api'
+    attackEffectText: 'Dapatkan 1 energi.'
+    passiveText: 'Menyelidiki: Menyembuhkan darah sebanyak 20 HP setiap giliran.'
     attackEnergyCost: 1
-    retreatEnergyCost: 2
+    retreatEnergyCost: 0
+  - id: 'AW'
+    displayName: 'Amukan Warga'
+    element: 1
+    artResource: 'Cards/Warga Evo 3'
+    maxHp: 240
+    attack: 60
+    attackName: 'Balas Dendam'
+    attackEffectText: 'Damage bertambah 30 jika lawan berhasil mencuri energi.'
+    attackEnergyCost: 2
+    retreatEnergyCost: 0
+    alternateAttackName: 'Serang Balik'
+    alternateAttack: 30
+    alternateAttackEnergyCost: 1
   supportCards:
-  - id: MS
-    displayName: Mbok Sumi
-    artResource: Cards/Mbok Sumi
+  - id: 'MS'
+    displayName: 'Mbok Sumi'
+    artResource: 'Cards/Mbok Sumi'
     maxHp: 50
     effect: 0
     effectValue: 0
-    description: Selama Mbok Sumi ada di Cadangan, Pak Karta dapat berevolusi menjadi
-      Babi Ngepet.
-  - id: TA
-    displayName: Tumbal Anak
-    artResource: Cards/Anak
+    description: 'Mendukung: Menyembuhkan Babi Ngepet sebanyak 30 HP setiap giliran. Efek ini tidak dapat ditumpuk.'
+  - id: 'TA'
+    displayName: 'Tumbal Anak'
+    artResource: 'Cards/Anak'
     maxHp: 0
     effect: 1
     effectValue: 0
-    description: Serangan Babi Ngepet selanjutnya pasti mencuri energi. Satu kartu
-      Tumbal Anak dikorbankan.
-  - id: KL
-    displayName: Kucing Liar
-    artResource: Cards/Kucing
+    description: 'Serangan Babi Ngepet selanjutnya pasti mencuri energi.'
+  - id: 'KL'
+    displayName: 'Kucing Liar'
+    artResource: 'Cards/Kucing'
     maxHp: 0
     effect: 2
-    effectValue: 40
-    description: Menyerang Mbok Sumi yang berada dalam Cadangan lawan sebesar 40
-      damage.
-  - id: PJ
-    displayName: Punarma Jumat Legi
-    artResource: Cards/Punarma
+    effectValue: 30
+    description: 'Menyerang Mbok Sumi yang berada dalam Cadangan lawan sebanyak 30 damage.'
+  - id: 'PJ'
+    displayName: 'Purnama Jumat Legi'
+    artResource: 'Cards/Punarma'
     maxHp: 0
     effect: 3
     effectValue: 50
-    description: Menaikkan serangan Warga berikutnya sebanyak 50 damage. Kartu ini
-      hanya dapat digunakan ketika Babi Ngepet berada di dalam slot aktif lawan.
+    description: 'Menaikkan serangan Warga berikutnya sebanyak 50 damage. Kartu ini hanya dapat digunakan ketika Babi Ngepet berada di dalam slot aktif lawan.'
   playerDeck:
   - cardId: PK
     copies: 4
@@ -121,9 +119,9 @@ MonoBehaviour:
   - cardId: SB
     copies: 4
   - cardId: MS
-    copies: 2
+    copies: 4
   - cardId: TA
-    copies: 6
+    copies: 4
   botDeck:
   - cardId: WD
     copies: 4
@@ -132,21 +130,11 @@ MonoBehaviour:
   - cardId: AW
     copies: 4
   - cardId: PJ
-    copies: 6
+    copies: 4
   - cardId: KL
-    copies: 2
-  rulesText: 'Fire deals 2x damage to Dark cards. Dark deals 1x damage to Fire.
-
-    Babi
-    line: Pak Karta > Babi Ngepet > Siluman Babi. Pak Karta needs Mbok Sumi on the
-    bench for the first step.
-
-    Each turn: draw one card and gain one energy.
-
-    Maximum
-    10 energy; extra energy is lost. Maximum 10 cards in hand; extra draws are discarded.
-
-    Attacks
-    and retreats cost energy. Knock out a card to score.
-
-    First to 3 points wins.'
+    copies: 4
+  rulesText: 'Start with 5 cards and at least 1 Basic character. The first player
+    skips drawing, gaining energy and attacking on the first turn. The energy
+    pool holds up to 4. Retreat once per turn for free. An attack ends the
+    turn. Knockouts score 1 point. Reach 3 points or win when your opponent
+    has no characters in play.'

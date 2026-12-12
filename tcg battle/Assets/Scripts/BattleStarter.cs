@@ -85,8 +85,8 @@ namespace TcgBattle
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            // Height-matched: the landscape composition keeps a fixed 1080-unit height
-            // and gains/loses horizontal room as the window aspect changes.
+            // Keep a stable logical height. BattleUI fits a device-specific
+            // playmat into the safe area using its original aspect ratio.
             scaler.matchWidthOrHeight = 1f;
         }
 

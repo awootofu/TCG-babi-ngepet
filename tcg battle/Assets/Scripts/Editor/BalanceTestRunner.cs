@@ -1,786 +1,317 @@
 #if UNITY_EDITOR
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Text;
-using UnityEditor;
-using UnityEngine;
 using TcgBattle.Data;
 using TcgBattle.Gameplay;
 using TcgBattle.UI;
+using UnityEditor;
+using UnityEngine;
 
 namespace TcgBattle.EditorTools
 {
-    /// <summary>
-    /// Targeted EditMode checks for the KISATARA balance update. Runs from
-    /// TCG Battle > Run Balance Tests and writes a plain-text report next to the
-    /// project's existing .stage1-tests folder.
-    /// </summary>
     public static class BalanceTestRunner
     {
-        private const string DatabasePath = "Assets/Resources/CardDatabase.asset";
         private static readonly StringBuilder Report = new StringBuilder();
-        private static int _passed;
-        private static int _failed;
+        private static int passed;
+        private static int failed;
 
         [MenuItem("TCG Battle/Run Balance Tests")]
         public static void RunAll()
         {
-            _passed = 0;
-            _failed = 0;
-            Report.Length = 0;
-            Report.AppendLine("KISATARA balance update - automated checks");
-            Report.AppendLine("Run at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            Report.AppendLine();
-
-            var db = AssetDatabase.LoadAssetAtPath<CardDatabase>(DatabasePath);
-            if (db == null)
+            passed = failed = 0;
+            Report.Clear();
+            var db = AssetDatabase.LoadAssetAtPath<CardDatabase>("Assets/Resources/CardDatabase.asset");
+            Check(db != null, "Database asset exists");
+            if (db != null)
             {
-                Check(false, "database asset exists", DatabasePath + " was not found");
-                WriteReport();
-                return;
+                CheckData(db);
+                CheckSetup(db, true);
+                CheckSetup(db, false);
+                CheckTurns(db);
+                CheckEvolution(db);
+                CheckItemsAndPassives(db);
+                CheckAttackEffects(db);
+                CheckKnockouts(db);
             }
 
-            TestDatabase(db);
-            TestDeckLists(db);
-            TestArtwork(db);
-            TestSupportHp(db);
-            TestWargaEvolution(db);
-            TestPakKartaEvolution(db);
-            TestAttackMath(db);
-            TestBabiNgepetSteal(db);
-            TestPasukanOborEnergy(db);
-            TestPakKartaDraw(db);
-            TestSilumanBabiRecoil(db);
-            TestAmukanWarga(db);
-            TestKucingLiar(db);
-            TestPunarma(db);
-            TestCardBack();
-
-            Report.AppendLine();
-            Report.AppendLine($"RESULT: {_passed} passed, {_failed} failed");
-            WriteReport();
-
-            if (_failed == 0)
-                Debug.Log($"[BalanceTestRunner] PASS - {_passed} checks. Report: {ReportPath()}");
+            Report.AppendLine($"RESULT: {passed} passed, {failed} failed");
+            string path = Path.Combine(Application.dataPath, "..", ".stage1-tests", "balance_results.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, Report.ToString());
+            if (failed > 0)
+                Debug.LogError(Report.ToString());
             else
-                Debug.LogError($"[BalanceTestRunner] FAIL - {_failed} of {_passed + _failed} checks failed. Report: {ReportPath()}");
+                Debug.Log($"[BalanceTestRunner] {passed} passed. Report: {path}");
+            if (Application.isBatchMode && failed > 0)
+                EditorApplication.Exit(1);
         }
 
-        // ------------------------------------------------------------------ checks
-
-        private static void TestDatabase(CardDatabase db)
+        private static void CheckData(CardDatabase db)
         {
-            Section("Card statistics from the supplied artwork");
+            Check(CardDatabase.ValidateDeck(db.playerDeck, true) == null, "Dark deck has four of every card");
+            Check(CardDatabase.ValidateDeck(db.botDeck, false) == null, "Fire deck has four of every card");
+            CheckCard(db, "PK", 150, 20, 1, "Ingin Kaya");
+            CheckCard(db, "BN", 200, 60, 1, "Mencuri Kekayaan");
+            CheckCard(db, "SB", 300, 120, 2, "Membabi Buta", 40, "Mencuri Kekayaan");
+            CheckCard(db, "WD", 200, 20, 1, "Pukul");
+            CheckCard(db, "PO", 220, 45, 1, "Obor Api");
+            CheckCard(db, "AW", 240, 60, 2, "Balas Dendam", 30, "Serang Balik");
+            Check(db.GetSupportCard("MS").maxHp == 50, "Mbok Sumi has 50 HP");
+            Check(db.GetSupportCard("TA").maxHp == 0, "Tumbal Anak is an item");
+            Check(db.GetSupportCard("KL").effectValue == 30, "Kucing Liar hits for 30");
+            Check(db.GetSupportCard("PJ").effectValue == 50, "Purnama adds 50");
+            foreach (var card in db.battleCards)
+                CheckTexture(card.artResource, 630, 880);
+            foreach (var card in db.supportCards)
+                CheckTexture(card.artResource, 630, 880);
+            CheckTexture("Cards/Back Side", 630, 880);
+            Check(ArtLibrary.GetElement(Element.Dark) != null && ArtLibrary.GetElement(Element.Fire) != null,
+                "Both types of energy artwork load");
+            Check(ArtLibrary.GetPlaymat("Desktop") != null && ArtLibrary.GetPlaymat("Tablet") != null
+                && ArtLibrary.GetPlaymat("Phone") != null, "All three playmats load");
+        }
 
-            var bn = db.GetBattleCard("BN");
-            Check(bn != null, "Babi Ngepet exists");
-            if (bn != null)
+        private static void CheckCard(CardDatabase db, string id, int hp, int damage, int cost, string skill,
+            int alternateDamage = 0, string alternateSkill = null)
+        {
+            var card = db.GetBattleCard(id);
+            Check(card != null && card.maxHp == hp && card.SkillName(0) == skill && card.SkillDamage(0) == damage
+                && card.SkillCost(0) == cost, $"{id} HP and primary skill match the card face");
+            Check(card != null && (alternateSkill == null ? !card.HasAttack(1)
+                : card.HasAttack(1) && card.SkillName(1) == alternateSkill && card.SkillDamage(1) == alternateDamage
+                && card.SkillCost(1) == 1), $"{id} alternate skill matches the card face");
+        }
+
+        private static void CheckTexture(string path, int width, int height)
+        {
+            var resource = Resources.Load<Texture2D>(path);
+            Check(resource != null && resource.width == width && resource.height == height, "Artwork: " + path);
+        }
+
+        private static BattleManager Opening(CardDatabase db, bool playerFirst)
+        {
+            for (int attempt = 0; attempt < 64; attempt++)
             {
-                Check(bn.maxHp == 200, "Babi Ngepet HP is 200", $"got {bn.maxHp}");
-                Check(bn.attack == 80, "Babi Ngepet attack is 80", $"got {bn.attack}");
-                Check(bn.attackName == "Mencuri Kekayaan", "Babi Ngepet attack name",
-                    bn.attackName);
-                Check(bn.attackEnergyCost == 1, "Babi Ngepet attack cost is 1",
-                    $"got {bn.attackEnergyCost}");
-                CheckContains(bn.attackEffectText, "gambar", "Babi Ngepet coin-flip text");
-                CheckContains(bn.attackEffectText, "1 Energi", "Babi Ngepet energy text");
+                var battle = new BattleManager(db);
+                battle.StartBattle();
+                if (battle.PlayerStartsFirst == playerFirst)
+                    return battle;
             }
-
-            var pk = db.GetBattleCard("PK");
-            Check(pk != null, "Pak Karta exists");
-            if (pk != null)
-            {
-                Check(pk.maxHp == 150, "Pak Karta HP is 150", $"got {pk.maxHp}");
-                Check(pk.attack == 20, "Pak Karta attack is 20", $"got {pk.attack}");
-                Check(pk.attackName == "Ingin Kaya", "Pak Karta attack name", pk.attackName);
-                CheckContains(pk.attackEffectText, "draw pile", "Pak Karta draw text");
-                Check(pk.attackEnergyCost == 1, "Pak Karta attack cost is 1",
-                    $"got {pk.attackEnergyCost}");
-            }
-
-            var sb = db.GetBattleCard("SB");
-            Check(sb != null, "Siluman Babi exists");
-            if (sb != null)
-            {
-                Check(sb.maxHp == 300, "Siluman Babi HP is 300", $"got {sb.maxHp}");
-                Check(sb.attack == 120, "Siluman Babi attack is 120", $"got {sb.attack}");
-                Check(sb.attackName == "Hilang Kemanusiaan", "Siluman Babi attack name",
-                    sb.attackName);
-                CheckContains(sb.attackEffectText, "30 damage", "Siluman Babi recoil text");
-                Check(sb.attackEnergyCost == 1, "Siluman Babi attack cost is 1",
-                    $"got {sb.attackEnergyCost}");
-            }
-
-            var wd = db.GetBattleCard("WD");
-            Check(wd != null, "Warga Desa exists");
-            if (wd != null)
-            {
-                Check(wd.maxHp == 150, "Warga Desa HP is 150", $"got {wd.maxHp}");
-                Check(wd.attack == 30, "Warga Desa attack is 30", $"got {wd.attack}");
-                Check(wd.attackName == "Serang Balik", "Warga Desa attack name",
-                    wd.attackName);
-            }
-
-            var po = db.GetBattleCard("PO");
-            Check(po != null, "Pasukan Obor exists");
-            if (po != null)
-            {
-                Check(po.maxHp == 200, "Pasukan Obor HP is 200", $"got {po.maxHp}");
-                Check(po.attack == 45, "Pasukan Obor attack is 45", $"got {po.attack}");
-                Check(po.attackName == "Obor Api", "Pasukan Obor attack name",
-                    po.attackName);
-                CheckContains(po.attackEffectText, "1 energi", "Pasukan Obor energy text");
-                Check(po.attackEnergyCost == 1, "Pasukan Obor attack cost is 1",
-                    $"got {po.attackEnergyCost}");
-            }
-
-            var aw = db.GetBattleCard("AW");
-            Check(aw != null, "Amukan Warga exists");
-            if (aw != null)
-            {
-                Check(aw.maxHp == 220, "Amukan Warga HP is 220", $"got {aw.maxHp}");
-                Check(aw.attack == 75, "Amukan Warga attack is 75", $"got {aw.attack}");
-                Check(aw.attackName == "Balas Dendam", "Amukan Warga attack name",
-                    aw.attackName);
-                Check(aw.attackEnergyCost == 1, "Amukan Warga attack cost is 1",
-                    $"got {aw.attackEnergyCost}");
-                CheckContains(aw.passiveText, "20 HP", "Amukan Warga heal passive");
-                CheckContains(aw.attackEffectText, "Mbok Sumi", "Amukan Warga splash text");
-            }
-
-            var ms = db.GetSupportCard("MS");
-            Check(ms != null, "Mbok Sumi exists");
-            if (ms != null)
-            {
-                Check(ms.maxHp == 50, "Mbok Sumi printed HP is 50", $"got {ms.maxHp}");
-                CheckContains(ms.description, "Babi Ngepet", "Mbok Sumi evolution text");
-            }
-
-            var ta = db.GetSupportCard("TA");
-            Check(ta != null, "Tumbal Anak exists");
-            if (ta != null)
-            {
-                CheckContains(ta.description, "pasti mencuri energi",
-                    "Tumbal Anak guarantee text");
-            }
-
-            var kl = db.GetSupportCard("KL");
-            Check(kl != null, "Kucing Liar exists");
-            if (kl != null)
-            {
-                Check(kl.effectValue == 40, "Kucing Liar damage is 40", $"got {kl.effectValue}");
-                CheckContains(kl.description, "40 damage", "Kucing Liar damage text");
-            }
-
-            var pj = db.GetSupportCard("PJ");
-            Check(pj != null, "Punarma Jumat Legi exists");
-            if (pj != null)
-            {
-                Check(pj.effectValue == 50, "Punarma bonus is 50", $"got {pj.effectValue}");
-                CheckContains(pj.description, "Babi Ngepet", "Punarma condition text");
-            }
-
-            Check(!string.IsNullOrEmpty(db.rulesText), "rules text is present");
+            throw new InvalidOperationException("Could not select the opening side.");
         }
 
-        private static void TestDeckLists(CardDatabase db)
+        private static BattleManager Match(CardDatabase db)
         {
-            Section("Deck lists");
-            Check(CardDatabase.CountDeckCopies(db.playerDeck) == CardDatabase.DeckSize,
-                "player deck has 20 cards", $"got {CardDatabase.CountDeckCopies(db.playerDeck)}");
-            Check(CardDatabase.CountDeckCopies(db.botDeck) == CardDatabase.DeckSize,
-                "bot deck has 20 cards", $"got {CardDatabase.CountDeckCopies(db.botDeck)}");
-            Check(CardDatabase.ValidateDeck(db.playerDeck, true) == null,
-                "player deck matches the required list",
-                CardDatabase.ValidateDeck(db.playerDeck, true));
-            Check(CardDatabase.ValidateDeck(db.botDeck, false) == null,
-                "bot deck matches the required list",
-                CardDatabase.ValidateDeck(db.botDeck, false));
-            Check(db.GetBattleCard("KL") == null, "Kucing Liar is a support def");
-            Check(db.GetSupportCard("BN") == null, "Babi Ngepet is a battle def");
+            var match = Opening(db, false);
+            match.ConfirmStartingActive(match.Player.Hand.Find(BattleRules.CanEnterActiveDirectly));
+            match.FinishSetup();
+            match.EndBotTurn();
+            match.Player.Active = Character(db, "PK");
+            match.Bot.Active = Character(db, "WD");
+            match.Player.Bench.Clear();
+            match.Bot.Bench.Clear();
+            match.Player.Hand.Clear();
+            match.Bot.Hand.Clear();
+            return match;
         }
 
-        private static void TestArtwork(CardDatabase db)
-        {
-            Section("Artwork resources");
-            foreach (var def in db.battleCards)
-            {
-                var sprite = ArtLibrary.GetCardArt(def.artResource);
-                Check(sprite != null, $"battle art loads: {def.id}",
-                    def.artResource);
-            }
-            foreach (var def in db.supportCards)
-            {
-                var sprite = ArtLibrary.GetCardArt(def.artResource);
-                Check(sprite != null, $"support art loads: {def.id}",
-                    def.artResource);
-            }
-            var back = ArtLibrary.GetCardBack();
-            Check(back != null, "official card back loads", "Cards/Back Side");
-            if (back != null)
-            {
-                Check(back.texture.width == 1260 && back.texture.height == 1760,
-                    "official card back is 1260x1760",
-                    $"{back.texture.width}x{back.texture.height}");
-            }
-        }
-
-        private static void TestSupportHp(CardDatabase db)
-        {
-            Section("Support HP model");
-            var ms = CardInstance.CreateSupport(db.GetSupportCard("MS"));
-            Check(ms.MaxHp == 50 && ms.CurrentHp == 50 && ms.HasHp,
-                "Mbok Sumi instance starts at 50/50",
-                $"{ms.CurrentHp}/{ms.MaxHp}");
-            ms.CurrentHp = 10;
-            Check(!ms.IsKnockedOut, "Mbok Sumi at 10 HP is not KO'd");
-            ms.CurrentHp = 0;
-            Check(ms.IsKnockedOut, "Mbok Sumi at 0 HP is KO'd");
-
-            var ta = CardInstance.CreateSupport(db.GetSupportCard("TA"));
-            Check(!ta.HasHp && !ta.IsKnockedOut,
-                "Tumbal Anak has no printed HP and never counts as KO'd");
-        }
-
-        private static void TestWargaEvolution(CardDatabase db)
-        {
-            Section("Warga Desa -> Pasukan Obor -> Amukan Warga evolution");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "WD");
-            b.Player.Active.CurrentHp = 100;
-            var po = Battle(db, "PO");
-            b.Player.Hand.Add(po);
-
-            Check(b.Evolve(po), "WD 100/150 evolves into PO");
-            Check(b.Player.Active.CardId == "PO", "active is Pasukan Obor",
-                b.Player.Active.CardId);
-            Check(b.Player.Active.CurrentHp == 150 && b.Player.Active.MaxHp == 200,
-                "damage carries over: PO is 150/200",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-            Check(!b.Player.Hand.Contains(po), "evolution card is consumed");
-
-            b.Player.Active.CurrentHp = 180;
-            var aw = Battle(db, "AW");
-            b.Player.Hand.Add(aw);
-            Check(b.Evolve(aw), "PO 180/200 evolves into AW");
-            Check(b.Player.Active.CardId == "AW", "active is Amukan Warga",
-                b.Player.Active.CardId);
-            Check(b.Player.Active.CurrentHp == 200 && b.Player.Active.MaxHp == 220,
-                "damage carries over: AW is 200/220",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-
-            Check(BattleRules.EvolutionHpAfterDamage(150, 0, 200) == 50,
-                "carry-over formula: (150,0,200) = 50");
-            Check(BattleRules.EvolutionHpAfterDamage(150, 150, 200) == 200,
-                "carry-over formula: (150,150,200) = 200");
-        }
-
-        private static void TestPakKartaEvolution(CardDatabase db)
-        {
-            Section("Pak Karta -> Babi Ngepet -> Siluman Babi evolution");
-            Check(BattleRules.EvolutionSource("BN") == "PK",
-                "Babi Ngepet evolves from Pak Karta");
-            Check(BattleRules.EvolutionSource("SB") == "BN",
-                "Siluman Babi evolves from Babi Ngepet");
-            Check(BattleRules.EvolutionTarget("PK") == "BN",
-                "Pak Karta's next form is Babi Ngepet");
-            Check(BattleRules.EvolutionTarget("BN") == "SB",
-                "Babi Ngepet's next form is Siluman Babi");
-            Check(BattleRules.EvolutionTarget("SB") == null,
-                "Siluman Babi is the end of the Babi line");
-
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "PK");
-            b.Player.Active.CurrentHp = 100;
-            b.Player.Bench.Add(Support(db, "MS"));
-            var bn = Battle(db, "BN");
-            b.Player.Hand.Add(bn);
-            b.Player.Energy = 3;
-
-            Check(b.CanEvolve(bn, out var canErr),
-                "PK + Mbok Sumi + BN in hand is legal", canErr);
-            Check(b.Evolve(bn), "PK evolves into Babi Ngepet");
-            Check(b.Player.Active.CardId == "BN", "active is Babi Ngepet",
-                b.Player.Active.CardId);
-            Check(b.Player.Active.CurrentHp == 150 && b.Player.Active.MaxHp == 200,
-                "evolution carries damage: BN is 150/200",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-            Check(!b.Player.Hand.Contains(bn), "Babi Ngepet card is consumed");
-            Check(BattleManager.BenchContainsMbokSumi(b.Player), "Mbok Sumi stays on bench");
-            Check(b.Player.Energy == 3, "evolution is free", $"got {b.Player.Energy}");
-            Check(b.Player.Points == 0, "evolution does not score");
-
-            // The second step is the normal BN > SB evolution; Mbok Sumi is no
-            // longer required because the active card is Babi Ngepet, not Pak Karta.
-            b.Player.Bench.Clear();
-            b.Player.Active.CurrentHp = 120;
-            var sb = Battle(db, "SB");
-            b.Player.Hand.Add(sb);
-            Check(b.CanEvolve(sb, out var sbErr),
-                "BN > SB is legal without Mbok Sumi", sbErr);
-            Check(b.Evolve(sb), "Babi Ngepet evolves into Siluman Babi");
-            Check(b.Player.Active.CardId == "SB", "active is Siluman Babi",
-                b.Player.Active.CardId);
-            Check(b.Player.Active.CurrentHp == 220 && b.Player.Active.MaxHp == 300,
-                "evolution carries damage: SB is 220/300",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-            Check(!b.Player.Hand.Contains(sb), "Siluman Babi card is consumed");
-
-            var noMs = NewBattle(db);
-            noMs.Player.Active = Battle(db, "PK");
-            var bn2 = Battle(db, "BN");
-            noMs.Player.Hand.Add(bn2);
-            Check(!noMs.CanEvolve(bn2, out var noMsErr),
-                "PK > BN is illegal without Mbok Sumi");
-            CheckContains(noMsErr, "Mbok Sumi", "no-Mbok Sumi error mentions her");
-
-            var skip = NewBattle(db);
-            skip.Player.Active = Battle(db, "PK");
-            skip.Player.Bench.Add(Support(db, "MS"));
-            var sb2 = Battle(db, "SB");
-            skip.Player.Hand.Add(sb2);
-            Check(!skip.CanEvolve(sb2, out var skipErr),
-                "Pak Karta cannot skip directly to Siluman Babi");
-            CheckContains(skipErr, "Babi Ngepet", "skip error names the missing step");
-
-            var legacy = NewBattle(db);
-            legacy.Player.Active = Battle(db, "PK");
-            legacy.Player.Bench.Add(Support(db, "MS"));
-            legacy.Player.Hand.Add(Battle(db, "BN"));
-            Check(!legacy.CanTransformPakKarta(out _),
-                "legacy transform entry point is inert");
-            Check(!legacy.TransformPakKarta("BN"),
-                "legacy transform call is refused");
-        }
-
-        private static void TestAttackMath(CardDatabase db)
-        {
-            Section("Damage, energy cost and element multipliers");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "BN");
-            b.Bot.Active = Battle(db, "WD");
-            b.Player.Energy = 10;
-            b.Bot.Energy = 0;
-
-            Check(b.Attack(), "Babi Ngepet attacks");
-            Check(b.Bot.Active.CurrentHp == 70, "BN 80 vs WD 150 leaves 70",
-                $"got {b.Bot.Active.CurrentHp}");
-            Check(b.Player.Energy == 9, "BN attack costs 1 energy",
-                $"got {b.Player.Energy}");
-            Check(b.Player.HasAttackedThisTurn, "once-per-turn attack flag is set");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "WD");
-            b2.Bot.Active = Battle(db, "BN");
-            b2.Player.Energy = 10;
-            Check(b2.Attack(), "Warga Desa attacks Babi Ngepet");
-            Check(b2.Bot.Active.CurrentHp == 140, "Fire 30 x2 vs Dark leaves 140",
-                $"got {b2.Bot.Active.CurrentHp}");
-
-            Check(BattleRules.ComputeDamage(Battle(db, "WD"), Battle(db, "BN"), 50) == 160,
-                "Punarma +50 is doubled by Fire vs Dark");
-            Check(BattleRules.ComputeDamage(Battle(db, "BN"), Battle(db, "WD"), 0) == 80,
-                "Dark vs Fire is 1x");
-        }
-
-        private static void TestBabiNgepetSteal(CardDatabase db)
-        {
-            Section("Babi Ngepet coin flip and Tumbal Anak");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "BN");
-            b.Bot.Active = Battle(db, "WD");
-            b.Player.Energy = 5;
-            b.Bot.Energy = 5;
-            var ta = Support(db, "TA");
-            b.Player.Hand.Add(ta);
-            int supportUsed = 0;
-            b.OnSupportUsed += (card, side) => supportUsed++;
-
-            Check(!b.CanPlayToBench(ta, out _), "Tumbal Anak cannot be benched");
-            Check(b.Attack(), "BN attacks with Tumbal Anak in hand");
-            Check(!b.Player.Hand.Contains(ta), "Tumbal Anak is consumed");
-            Check(supportUsed == 1, "OnSupportUsed fired once", $"got {supportUsed}");
-            Check(b.LastBabiNgepetStealGuaranteed, "Tumbal Anak guarantees the steal");
-            Check(b.LastBabiNgepetStealHeads, "guaranteed flip counts as heads");
-            Check(b.Bot.Energy == 4, "opponent lost 1 energy", $"got {b.Bot.Energy}");
-            Check(b.Player.Energy == 5, "attacker paid 1 and stole 1",
-                $"got {b.Player.Energy}");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "BN");
-            b2.Bot.Active = Battle(db, "WD");
-            b2.Player.Energy = 5;
-            b2.Bot.Energy = 5;
-            UnityEngine.Random.InitState(12345);
-            Check(b2.Attack(), "BN attacks without Tumbal Anak");
-            if (b2.LastBabiNgepetStealHeads)
-            {
-                Check(b2.Bot.Energy == 4 && b2.Player.Energy == 5,
-                    "heads steals 1 energy",
-                    $"player={b2.Player.Energy} bot={b2.Bot.Energy}");
-            }
-            else
-            {
-                Check(b2.Bot.Energy == 5 && b2.Player.Energy == 4,
-                    "tails does not steal energy",
-                    $"player={b2.Player.Energy} bot={b2.Bot.Energy}");
-            }
-        }
-
-        private static void TestPasukanOborEnergy(CardDatabase db)
-        {
-            Section("Pasukan Obor energy gain");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "PO");
-            b.Bot.Active = Battle(db, "WD");
-            b.Player.Energy = 5;
-            int energyEvents = 0;
-            b.OnEnergyChanged += side => energyEvents++;
-
-            Check(b.Attack(), "Pasukan Obor attacks");
-            Check(b.Player.Energy == 5, "PO pays 1 and gains 1", $"got {b.Player.Energy}");
-            Check(b.Bot.Active.CurrentHp == 105, "PO 45 vs WD 150 leaves 105",
-                $"got {b.Bot.Active.CurrentHp}");
-            Check(energyEvents >= 2, "energy change events fired", $"got {energyEvents}");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "PO");
-            b2.Bot.Active = Battle(db, "WD");
-            b2.Player.Energy = BattleRules.EnergyCap;
-            Check(b2.Attack(), "Pasukan Obor attacks at the energy cap");
-            Check(b2.Player.Energy == BattleRules.EnergyCap,
-                "energy gain is capped at 10", $"got {b2.Player.Energy}");
-        }
-
-        private static void TestPakKartaDraw(CardDatabase db)
-        {
-            Section("Pak Karta draw effect");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "PK");
-            b.Bot.Active = Battle(db, "WD");
-            b.Player.Energy = 5;
-            b.Player.Hand.Clear();
-            b.Player.Deck.Add(Battle(db, "BN"));
-            int drawn = 0;
-            b.OnDrawn += (card, side) => drawn++;
-
-            Check(b.Attack(), "Pak Karta attacks");
-            Check(b.Player.Hand.Count == 1, "Pak Karta drew 1 card",
-                $"hand={b.Player.Hand.Count}");
-            Check(b.Player.Deck.Count == 0, "draw pile is consumed",
-                $"deck={b.Player.Deck.Count}");
-            Check(drawn == 1, "OnDrawn fired once", $"got {drawn}");
-            Check(b.Bot.Active.CurrentHp == 130, "PK 20 vs WD 150 leaves 130",
-                $"got {b.Bot.Active.CurrentHp}");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "PK");
-            b2.Bot.Active = Battle(db, "WD");
-            b2.Player.Energy = 5;
-            b2.Player.Deck.Clear();
-            Check(b2.Attack(), "Pak Karta attacks with an empty draw pile");
-            Check(b2.Player.Hand.Count == 0, "empty draw pile adds no card");
-        }
-
-        private static void TestSilumanBabiRecoil(CardDatabase db)
-        {
-            Section("Siluman Babi recoil");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "SB");
-            b.Bot.Active = Battle(db, "AW");
-            b.Player.Energy = 5;
-            int selfDamage = 0;
-            b.OnSelfDamaged += (card, side, amount) => selfDamage += amount;
-
-            Check(b.Attack(), "Siluman Babi attacks");
-            Check(b.Bot.Active.CurrentHp == 100, "SB 120 vs AW 220 leaves 100",
-                $"got {b.Bot.Active.CurrentHp}");
-            Check(b.Player.Active.CurrentHp == 270, "SB takes 30 recoil: 270/300",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-            Check(selfDamage == 30, "OnSelfDamaged reported 30", $"got {selfDamage}");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "SB");
-            b2.Player.Active.CurrentHp = 30;
-            b2.Player.Bench.Add(Battle(db, "PK"));
-            b2.Bot.Active = Battle(db, "WD");
-            b2.Player.Energy = 5;
-            Check(b2.Attack(), "Siluman Babi attacks at 30 HP");
-            Check(b2.Player.Active.CardId == "PK", "self-KO promotes the bench card",
-                b2.Player.Active.CardId);
-            Check(b2.Bot.Points == 1, "opponent scores on Siluman Babi self-KO",
-                $"got {b2.Bot.Points}");
-            Check(b2.Player.Points == 0, "attacker does not score on self-KO",
-                $"got {b2.Player.Points}");
-        }
-
-        private static void TestAmukanWarga(CardDatabase db)
-        {
-            Section("Amukan Warga heal and bench splash");
-            var b = NewBattle(db);
-            b.Player.Active = Battle(db, "AW");
-            b.Player.Active.CurrentHp = 100;
-            SetPhase(b, Phase.BotTurn);
-            int healed = 0;
-            b.OnHealed += (card, side, amount) => healed += amount;
-            b.EndBotTurn();
-            Check(b.Player.Active.CurrentHp == 120, "AW heals 20 at turn start",
-                $"{b.Player.Active.CurrentHp}/{b.Player.Active.MaxHp}");
-            Check(healed == 20, "OnHealed reported 20", $"got {healed}");
-
-            var b2 = NewBattle(db);
-            b2.Player.Active = Battle(db, "AW");
-            b2.Player.Active.CurrentHp = 210;
-            SetPhase(b2, Phase.BotTurn);
-            b2.EndBotTurn();
-            Check(b2.Player.Active.CurrentHp == 220, "AW heal is capped at max HP",
-                $"{b2.Player.Active.CurrentHp}/{b2.Player.Active.MaxHp}");
-
-            var b3 = NewBattle(db);
-            b3.Player.Active = Battle(db, "AW");
-            b3.Bot.Active = Battle(db, "WD");
-            var ms = Support(db, "MS");
-            b3.Bot.Bench.Add(ms);
-            b3.Player.Energy = 5;
-            int supportDamage = 0;
-            b3.OnSupportDamaged += (card, side, amount) => supportDamage += amount;
-
-            Check(b3.Attack(), "AW attacks with an enemy Mbok Sumi benched");
-            Check(ms.CurrentHp == 30, "AW splash deals 20 to Mbok Sumi: 30/50",
-                $"{ms.CurrentHp}/{ms.MaxHp}");
-            Check(supportDamage == 20, "OnSupportDamaged reported 20",
-                $"got {supportDamage}");
-            Check(b3.Bot.Points == 0, "damaging a support does not score");
-
-            var b4 = NewBattle(db);
-            b4.Player.Active = Battle(db, "AW");
-            b4.Bot.Active = Battle(db, "WD");
-            var ms2 = Support(db, "MS");
-            ms2.CurrentHp = 20;
-            b4.Bot.Bench.Add(ms2);
-            b4.Player.Energy = 5;
-            int destroyed = 0;
-            b4.OnSupportDestroyed += (card, side) => destroyed++;
-            Check(b4.Attack(), "AW attacks a 20 HP Mbok Sumi");
-            Check(!b4.Bot.Bench.Contains(ms2), "Mbok Sumi leaves the bench at 0 HP");
-            Check(destroyed == 1, "OnSupportDestroyed fired once", $"got {destroyed}");
-            Check(b4.Bot.Points == 0, "KO'ing a support scores no point",
-                $"got {b4.Bot.Points}");
-        }
-
-        private static void TestKucingLiar(CardDatabase db)
-        {
-            Section("Kucing Liar");
-            var b = NewBattle(db);
-            b.Bot.Active = Battle(db, "WD");
-            var kl = Support(db, "KL");
-            b.Bot.Hand.Add(kl);
-            b.Player.Active = Battle(db, "PK");
-            var ms = Support(db, "MS");
-            b.Player.Bench.Add(ms);
-            SetPhase(b, Phase.BotTurn);
-            int damaged = 0;
-            b.OnSupportDamaged += (card, side, amount) => damaged += amount;
-
-            Check(b.BotPlayToBench(kl), "bot plays Kucing Liar");
-            Check(ms.CurrentHp == 10, "Kucing Liar deals 40 to Mbok Sumi: 10/50",
-                $"{ms.CurrentHp}/{ms.MaxHp}");
-            Check(damaged == 40, "OnSupportDamaged reported 40", $"got {damaged}");
-            Check(!b.Bot.Hand.Contains(kl), "Kucing Liar leaves the hand");
-
-            var kl2 = Support(db, "KL");
-            b.Bot.Hand.Add(kl2);
-            int destroyed = 0;
-            b.OnSupportDestroyed += (card, side) => destroyed++;
-            Check(b.BotPlayToBench(kl2), "bot plays a second Kucing Liar");
-            Check(!b.Player.Bench.Contains(ms), "second Kucing Liar KOs Mbok Sumi");
-            Check(destroyed == 1, "OnSupportDestroyed fired once", $"got {destroyed}");
-            Check(b.Player.Points == 0, "Mbok Sumi KO scores no point",
-                $"got {b.Player.Points}");
-
-            var b2 = NewBattle(db);
-            b2.Bot.Active = Battle(db, "WD");
-            b2.Player.Active = Battle(db, "PK");
-            var kl3 = Support(db, "KL");
-            b2.Bot.Hand.Add(kl3);
-            SetPhase(b2, Phase.BotTurn);
-            Check(!b2.BotPlayToBench(kl3), "Kucing Liar is illegal without enemy Mbok Sumi");
-            Check(b2.Bot.Hand.Contains(kl3), "illegal Kucing Liar stays in hand");
-        }
-
-        private static void TestPunarma(CardDatabase db)
-        {
-            Section("Punarma Jumat Legi");
-            var b = NewBattle(db);
-            b.Bot.Active = Battle(db, "WD");
-            var pj = Support(db, "PJ");
-            b.Bot.Hand.Add(pj);
-            b.Player.Active = Battle(db, "BN");
-            b.Bot.Energy = 5;
-            SetPhase(b, Phase.BotTurn);
-
-            Check(b.BotPlayToBench(pj), "bot plays Punarma while BN is opposing active");
-            Check(b.Bot.NextAttackBonus == 50, "Punarma grants +50",
-                $"got {b.Bot.NextAttackBonus}");
-            Check(b.BotAttack(), "empowered Warga attack resolves");
-            Check(b.Player.Active.CurrentHp == 40, "(30 + 50) x2 vs BN leaves 40",
-                $"got {b.Player.Active.CurrentHp}");
-            Check(b.Bot.NextAttackBonus == 0, "Punarma bonus is consumed",
-                $"got {b.Bot.NextAttackBonus}");
-
-            var b2 = NewBattle(db);
-            b2.Bot.Active = Battle(db, "WD");
-            var pj2 = Support(db, "PJ");
-            b2.Bot.Hand.Add(pj2);
-            b2.Player.Active = Battle(db, "BN");
-            SetPhase(b2, Phase.BotTurn);
-            Check(b2.BotPlayToBench(pj2), "bot plays Punarma for the persistence check");
-            Check(b2.Bot.NextAttackBonus == 50, "bonus is set");
-            b2.BotEndTurn();
-            Check(b2.Bot.NextAttackBonus == 50,
-                "Punarma persists to the next Warga attack",
-                $"got {b2.Bot.NextAttackBonus}");
-            b2.Bot.Energy = 5;
-            b2.Bot.HasAttackedThisTurn = false;
-            SetPhase(b2, Phase.BotTurn);
-            Check(b2.BotAttack(), "empowered attack resolves after the turn change");
-            Check(b2.Player.Active.CurrentHp == 40,
-                "persisted +50 still applies", $"got {b2.Player.Active.CurrentHp}");
-
-            var b3 = NewBattle(db);
-            b3.Bot.Active = Battle(db, "WD");
-            var pj3 = Support(db, "PJ");
-            b3.Bot.Hand.Add(pj3);
-            b3.Player.Active = Battle(db, "PK");
-            SetPhase(b3, Phase.BotTurn);
-            Check(!b3.BotPlayToBench(pj3), "Punarma requires Babi Ngepet as opposing active");
-            Check(b3.Bot.Hand.Contains(pj3), "illegal Punarma stays in hand");
-        }
-
-        private static void TestCardBack()
-        {
-            Section("Official card back");
-            var back = ArtLibrary.GetCardBack();
-            Check(back != null, "card back sprite is available");
-            if (back == null)
-                return;
-
-            var parent = new GameObject("CardBackTest");
-            try
-            {
-                var rt = CardBackVisual.Create(parent.transform, "Back", new Vector2(123f, 165f));
-                var art = rt.Find("Art");
-                Check(art != null, "card back art child exists");
-                if (art != null)
-                {
-                    var img = art.GetComponent<UnityEngine.UI.Image>();
-                    Check(img != null, "card back art has an Image");
-                    if (img != null)
-                    {
-                        Check(img.sprite == back, "card back art uses ArtLibrary.GetCardBack()");
-                        Check(img.preserveAspect, "card back preserves aspect ratio");
-                        Check(!img.raycastTarget, "card back never intercepts input");
-                    }
-                }
-                Check(rt.childCount == 2,
-                    "card back contains only the seat and the supplied art",
-                    $"children={rt.childCount}");
-            }
-            finally
-            {
-                UnityEngine.Object.DestroyImmediate(parent);
-            }
-        }
-
-        // ------------------------------------------------------------------ helpers
-
-        private static BattleManager NewBattle(CardDatabase db)
-        {
-            var b = new BattleManager(db);
-            b.StartBattle();
-            ClearPlayer(b.Player);
-            ClearPlayer(b.Bot);
-            SetPhase(b, Phase.PlayerTurn);
-            return b;
-        }
-
-        private static void ClearPlayer(PlayerState p)
-        {
-            p.Deck.Clear();
-            p.Hand.Clear();
-            p.Bench.Clear();
-            p.Active = null;
-            p.Energy = 0;
-            p.Points = 0;
-            p.HasAttackedThisTurn = false;
-            p.NextAttackBonus = 0;
-        }
-
-        private static CardInstance Battle(CardDatabase db, string id)
-        {
-            return CardInstance.CreateBattle(db.GetBattleCard(id));
-        }
+        private static CardInstance Character(CardDatabase db, string id)
+            => CardInstance.CreateBattle(db.GetBattleCard(id));
 
         private static CardInstance Support(CardDatabase db, string id)
+            => CardInstance.CreateSupport(db.GetSupportCard(id));
+
+        private static CardInstance AddToHand(PlayerState owner, CardInstance card)
         {
-            return CardInstance.CreateSupport(db.GetSupportCard(id));
+            owner.Hand.Add(card);
+            return card;
         }
 
-        private static void SetPhase(BattleManager battle, Phase phase)
+        private static void CheckSetup(CardDatabase db, bool playerFirst)
         {
-            var prop = typeof(BattleManager).GetProperty("Phase",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (prop != null)
-                prop.SetValue(battle, phase);
-        }
-
-        private static void Check(bool condition, string name, string detail = null)
-        {
-            if (condition)
-            {
-                _passed++;
-                Report.AppendLine("PASS  " + name);
-            }
+            var match = Opening(db, playerFirst);
+            Check(match.Player.Hand.Count == 5 && match.Player.Deck.Count == 15, "Player opens with 5 cards");
+            Check(match.Bot.Hand.Count + match.Bot.Bench.Count == 4 && match.Bot.Deck.Count == 15,
+                "Bot opens with 5 cards and places a Basic Active");
+            Check(match.Bot.Active.FaceDown, "Opponent's setup is hidden");
+            var starter = match.Player.Hand.Find(BattleRules.CanEnterActiveDirectly);
+            var bench = AddToHand(match.Player, Support(db, "MS"));
+            match.ConfirmStartingActive(starter);
+            Check(match.Phase == Phase.Setup && starter.FaceDown, "Active is set face down during setup");
+            Check(match.PlayCardFromHand(bench) && bench.FaceDown, "Setup allows a Basic on the Bench");
+            Check(match.FinishSetup() && !starter.FaceDown && !match.Bot.Active.FaceDown && !bench.FaceDown,
+                "Both sides reveal at the same time");
+            var first = playerFirst ? match.Player : match.Bot;
+            Check(first.Energy == 0 && first.Deck.Count == 15 && match.TurnNumber == 1,
+                "Opening side skips draw and energy");
+            first.Energy = 4;
+            Check(playerFirst ? !match.Attack() : !match.BotAttack(), "Opening side cannot attack even with energy");
+            if (playerFirst)
+                match.EndPlayerTurn();
             else
-            {
-                _failed++;
-                Report.AppendLine("FAIL  " + name + (string.IsNullOrEmpty(detail) ? "" : "  [" + detail + "]"));
-            }
+                match.EndBotTurn();
+            var second = playerFirst ? match.Bot : match.Player;
+            Check(second.Energy == 1 && second.Deck.Count == 14, "Second side draws and gains energy normally");
         }
 
-        private static void CheckContains(string text, string expected, string name)
+        private static void CheckTurns(CardDatabase db)
         {
-            Check(!string.IsNullOrEmpty(text) &&
-                  text.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0,
-                name, "text='" + text + "'");
+            var match = Match(db);
+            match.Player.Energy = 4;
+            var previous = match.Player.Active;
+            var firstBench = Support(db, "MS");
+            var targetBench = Character(db, "BN");
+            match.Player.Bench.Add(firstBench);
+            match.Player.Bench.Add(targetBench);
+            Check(match.RetreatTo(targetBench) && match.Player.Active == targetBench
+                && match.Player.Bench[0] == firstBench && match.Player.Bench[1] == previous
+                && match.Player.Energy == 4, "Retreat swaps the selected occupied slot for free");
+            Check(!match.Retreat(), "Only one retreat per turn");
+            Check(match.Attack() && match.Phase == Phase.BotTurn && match.Bot.Active.CurrentHp == 140,
+                "Attack applies printed damage and ends the turn");
+            match.Player.Deck.Clear();
+            match.Player.Energy = BattleRules.EnergyCap;
+            match.EndBotTurn();
+            Check(match.Phase == Phase.PlayerTurn && match.Player.Energy == 4, "An empty deck is safe and the pool caps at four");
+            for (int i = 0; i < BattleRules.HandLimit; i++)
+                match.Player.Hand.Add(Character(db, "PK"));
+            var overdraw = Character(db, "PK");
+            match.Player.Deck.Add(overdraw);
+            match.EndPlayerTurn();
+            match.EndBotTurn();
+            Check(match.Player.Hand.Count == 10 && match.Player.Discard.Contains(overdraw),
+                "Full-hand draws go directly to discard");
         }
 
-        private static void Section(string title)
+        private static void CheckEvolution(CardDatabase db)
         {
-            Report.AppendLine();
-            Report.AppendLine("-- " + title);
+            var match = Match(db);
+            var karta = match.Player.Active;
+            var babi = AddToHand(match.Player, Character(db, "BN"));
+            var siluman = AddToHand(match.Player, Character(db, "SB"));
+            Check(!match.Evolve(babi), "Pak Karta requires Mbok Sumi");
+            var mbok = Support(db, "MS");
+            match.Player.Bench.Add(mbok);
+            karta.CurrentHp -= 37;
+            karta.PlacedTurn = match.TurnNumber;
+            Check(!match.Evolve(babi), "Newly placed characters cannot evolve");
+            karta.PlacedTurn = 0;
+            Check(match.Evolve(babi) && babi.CurrentHp == 163 && babi.PreviousForms.Contains(karta),
+                "Wujud 2 carries damage and retains the prior form");
+            Check(!match.Evolve(siluman), "A character cannot transform twice on one turn");
+            match.EndPlayerTurn();
+            match.EndBotTurn();
+            match.Player.Bench.Remove(mbok);
+            Check(!match.Evolve(siluman), "Wujud 3 also requires Mbok Sumi");
+            match.Player.Bench.Add(mbok);
+            Check(match.Evolve(siluman) && siluman.PreviousForms.Count == 2, "Wujud 3 stacks both previous forms");
+
+            match.Bot.Active = Character(db, "PO");
+            var warga = Character(db, "WD");
+            match.Bot.Bench.Add(warga);
+            var obor = AddToHand(match.Bot, Character(db, "PO"));
+            match.EndPlayerTurn();
+            Check(match.BotEvolve(obor) && match.Bot.Bench.Contains(obor), "A benched character can transform");
         }
 
-        private static string ReportPath()
+        private static void CheckItemsAndPassives(CardDatabase db)
         {
-            return Path.GetFullPath(Path.Combine(Application.dataPath,
-                "../../.stage1-tests/balance_results.txt"));
+            var match = Match(db);
+            var babi = Character(db, "BN");
+            match.Player.Active = babi;
+            var anak = AddToHand(match.Player, Support(db, "TA"));
+            var mbok = Support(db, "MS");
+            match.Player.Bench.Add(mbok);
+            match.Player.Bench.Add(Support(db, "MS"));
+            match.Bot.Energy = 2;
+            Check(match.PlayCardFromHand(anak) && match.Player.Discard.Contains(anak), "Tumbal Anak is played and discarded");
+            Check(match.Attack() && match.LastBabiNgepetStealGuaranteed && match.LastBabiNgepetStealHeads
+                && !match.Player.GuaranteedSteal, "Tumbal guarantees exactly the next Babi Ngepet theft");
+
+            var moon = AddToHand(match.Bot, Support(db, "PJ"));
+            Check(match.BotPlayToBench(moon) && match.Bot.NextAttackBonus == 50 && match.Bot.Discard.Contains(moon),
+                "Purnama applies +50 against an active Babi Ngepet");
+            var cat = AddToHand(match.Bot, Support(db, "KL"));
+            Check(match.BotPlayToBench(cat) && mbok.CurrentHp == 20, "Kucing Liar does 30 to benched Mbok Sumi");
+            cat = AddToHand(match.Bot, Support(db, "KL"));
+            Check(match.BotPlayToBench(cat) && match.Bot.Points == 1 && match.Player.Discard.Contains(mbok),
+                "Bench character KO scores and discards the character");
+
+            match.Player.Bench.Add(Support(db, "MS"));
+            babi.CurrentHp = 120;
+            Check(match.BotAttack() && babi.CurrentHp == 80,
+                "Purnama bonus is applied once, then Mendukung heals 30 without stacking");
+            Check(match.Bot.NextAttackBonus == 0, "Purnama bonus is spent");
         }
 
-        private static void WriteReport()
+        private static void CheckAttackEffects(CardDatabase db)
         {
-            try
-            {
-                var path = ReportPath();
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path, Report.ToString());
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[BalanceTestRunner] Could not write report: " + e.Message);
-            }
+            var match = Match(db);
+            var obor = Character(db, "PO");
+            obor.CurrentHp = 170;
+            match.Bot.Active = obor;
+            int handSize = match.Player.Hand.Count;
+            Check(match.Attack() && match.Player.Hand.Count == handSize + 1 && obor.CurrentHp == 170,
+                "Ingin Kaya draws a card, and Pasukan Obor heals 20 on its turn");
+            int botEnergy = match.Bot.Energy;
+            Check(match.BotAttack() && match.Bot.Energy == botEnergy, "Obor Api refunds one energy");
+
+            match.Player.Active = Character(db, "SB");
+            match.Player.Energy = 1;
+            Check(!match.CanAttack(0, out _) && match.Attack(1) && match.Player.Active.CurrentHp == 300,
+                "Siluman Babi's cheaper skill costs 1 and has no recoil");
+
+            match.Bot.Active = Character(db, "AW");
+            match.Bot.Energy = 2;
+            match.Bot.EnergyStolenOnTurn = match.TurnNumber - 1;
+            Check(match.BotAttack() && match.Player.Active.CurrentHp == 210,
+                "Balas Dendam adds 30 after successful theft");
+
+            match.EndPlayerTurn();
+            match.Bot.Energy = 1;
+            Check(match.BotAttack() && match.Player.Active.CurrentHp == 180,
+                "Amukan Warga can use Serang Balik with one energy");
+        }
+
+        private static void CheckKnockouts(CardDatabase db)
+        {
+            var match = Match(db);
+            var siluman = Character(db, "SB");
+            siluman.CurrentHp = 80;
+            match.Player.Active = siluman;
+            match.Bot.Active.CurrentHp = 120;
+            match.Player.Energy = 2;
+            match.Player.Points = match.Bot.Points = 2;
+            Check(match.Attack() && match.Player.Points == 3 && match.Bot.Points == 3
+                && match.Phase == Phase.GameOver && !match.Winner.HasValue, "Double KO at three points is a tie");
+            Check(match.Player.Discard.Contains(siluman) && match.Bot.Discard.Count == 1,
+                "Both simultaneous knockouts are discarded");
+
+            match = Match(db);
+            var successor = Support(db, "MS");
+            match.Player.Bench.Add(successor);
+            match.Player.Active.CurrentHp = 1;
+            match.EndPlayerTurn();
+            Check(match.BotAttack() && match.Phase == Phase.Promotion, "Player selects a replacement after a KO");
+            Check(match.PromotePlayer(successor) && match.Player.Active == successor && match.Phase == Phase.PlayerTurn,
+                "A Basic passive character can be promoted");
+
+            match = Match(db);
+            match.Player.Active.CurrentHp = 1;
+            match.Player.Hand.Add(Character(db, "PK"));
+            match.EndPlayerTurn();
+            Check(match.BotAttack() && match.Phase == Phase.GameOver && match.Winner == Side.Bot,
+                "Cards in hand cannot replace the last defeated character");
+        }
+
+        private static void Check(bool result, string message)
+        {
+            if (result)
+                passed++;
+            else
+                failed++;
+            Report.AppendLine((result ? "PASS " : "FAIL ") + message);
         }
     }
 }

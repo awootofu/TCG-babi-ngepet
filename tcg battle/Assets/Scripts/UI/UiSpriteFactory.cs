@@ -18,6 +18,7 @@ namespace TcgBattle.UI
         private static Sprite _fadeDown;
         private static Sprite _fadeUp;
         private static Sprite _roundOutline;
+        private static Sprite _boardZone;
         private static Sprite _ring;
         private static Sprite _diamond;
 
@@ -40,6 +41,16 @@ namespace TcgBattle.UI
                 if (_roundOutline == null)
                     _roundOutline = CreateRoundedOutline(64, 24, 5f);
                 return _roundOutline;
+            }
+        }
+
+        public static Sprite BoardZone
+        {
+            get
+            {
+                if (_boardZone == null)
+                    _boardZone = CreateRoundedOutline(32, 7, 3.5f);
+                return _boardZone;
             }
         }
 

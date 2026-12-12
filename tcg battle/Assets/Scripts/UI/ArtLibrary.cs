@@ -37,6 +37,8 @@ namespace TcgBattle.UI
             return Load("Cards/Back Side");
         }
 
+        public static Sprite GetPlaymat(string profile) => Load("Boards/" + profile);
+
         private static Sprite Load(string resourcePath)
         {
             if (string.IsNullOrEmpty(resourcePath))

@@ -30,11 +30,10 @@ namespace TcgBattle.UI
         private bool _hasSynced;
         private float _k = 1f;
 
-        private readonly Vector2 _baseCard = new Vector2(123f, 165f);
-        private const float BaseStep = 40f;
-        private const float BaseMaxRow = 420f;
-        private const float BaseArc = 5f;
-        private const float BaseRotation = 8f;
+        private Vector2 _baseCard = new Vector2(150f, 210f);
+        private float maxSpread = 440f;
+        private const float BaseArc = 24f;
+        private const float BaseRotation = 30f;
 
         public int VisibleCount => _backs.Count;
 
@@ -69,9 +68,10 @@ namespace TcgBattle.UI
             _hasSynced = false;
         }
 
-        public void SetScale(float k)
+        public void SetBoardFan(float width, float spread)
         {
-            _k = Mathf.Clamp(k, 0.3f, 2f);
+            _baseCard = new Vector2(width, width * 880f / 630f);
+            maxSpread = spread;
             Layout();
         }
 
@@ -158,9 +158,8 @@ namespace TcgBattle.UI
 
             float cardW = _baseCard.x * _k;
             float cardH = _baseCard.y * _k;
-            float maxRow = BaseMaxRow * _k;
             float step = n > 1
-                ? Mathf.Min(BaseStep * _k, Mathf.Max(0f, maxRow - cardW) / (n - 1))
+                ? Mathf.Min(cardW * 0.80f, maxSpread / (n - 1))
                 : 0f;
             float total = step * (n - 1);
 
@@ -174,7 +173,7 @@ namespace TcgBattle.UI
                 // The opponent holds the fan facing away from the camera: keep the
                 // horizontal order/spacing, mirror the arc vertically and turn every
                 // generic back upside down. No card face is ever bound here.
-                var finalPos = new Vector2(-total * 0.5f + i * step, -Mathf.Abs(t) * BaseArc * _k);
+                var finalPos = new Vector2(-total * 0.5f + i * step, Mathf.Abs(t) * BaseArc * _k);
                 float rot = 180f + t * BaseRotation;
                 back.SetAsLastSibling();
                 back.anchoredPosition = finalPos;

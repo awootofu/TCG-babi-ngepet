@@ -306,11 +306,11 @@ namespace TcgBattle.UI
 
             bool isBattle = card.IsBattle;
             bool isBoard = mode == CardDisplayMode.Active || mode == CardDisplayMode.Bench;
-            bool showHpStrip = isBoard && card.HasHp;
-            bool showElement = isBoard && isBattle;
+            bool showHpStrip = isBoard && card.HasHp && !card.FaceDown;
+            bool showElement = isBoard && isBattle && !card.FaceDown;
             int stage = isBattle ? UiStyle.EvolutionStage(card.CardId) : 0;
 
-            _art.sprite = ArtLibrary.GetCardArt(card.ArtResource);
+            _art.sprite = card.FaceDown ? ArtLibrary.GetCardBack() : ArtLibrary.GetCardArt(card.ArtResource);
             _art.gameObject.SetActive(true);
 
             _elementIcon.sprite = ArtLibrary.GetElement(card.Element);
@@ -318,11 +318,11 @@ namespace TcgBattle.UI
             _elementChip.gameObject.SetActive(showElement);
             _elementRing.color = UiStyle.WithAlpha(UiStyle.ElementAccent(card.Element), 0.70f);
 
-            _costChip.gameObject.SetActive(isBattle && mode != CardDisplayMode.Hidden);
+            _costChip.gameObject.SetActive(false);
             if (isBattle)
                 _costText.text = card.AttackCost.ToString();
 
-            _supportChip.gameObject.SetActive(card.IsSupport && mode != CardDisplayMode.Hidden);
+            _supportChip.gameObject.SetActive(false);
             if (card.IsSupport)
             {
                 _supportText.text = UiStyle.TypeLabel(card);
@@ -346,7 +346,7 @@ namespace TcgBattle.UI
             _frameDefault = Color.clear;
             _frame.color = _frameDefault;
 
-            _stageRing.gameObject.SetActive(stage > 0 && mode != CardDisplayMode.Hidden);
+            _stageRing.gameObject.SetActive(false);
             _stageRing.color = UiStyle.StageRingColor(stage);
 
             // Decorative in-card accent is redundant with the printed batik border.

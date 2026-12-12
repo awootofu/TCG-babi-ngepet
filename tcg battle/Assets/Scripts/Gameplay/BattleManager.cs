@@ -5,21 +5,8 @@ using TcgBattle.Data;
 
 namespace TcgBattle.Gameplay
 {
-    /// <summary>
-    /// All battle state transitions. Pure logic: raises events for the UI and bot,
-    /// validates every action, and never touches GameObjects.
-    /// Support card effects (transcribed from the card artwork):
-    ///   - Mbok Sumi  (bench, 50 HP) : while she sits on your bench, Pak Karta may
-    ///                                 evolve into Babi Ngepet. Babi Ngepet then
-    ///                                 evolves into Siluman Babi as a normal step.
-    ///   - Tumbal Anak(hand) : one copy is consumed so Babi Ngepet's next attack
-    ///                        always steals 1 energy (the coin flip is guaranteed).
-    ///   - Kucing Liar(skillo) : when played, deals 40 damage to the opponent's
-    ///                           bench Mbok Sumi (she has 50 HP, so one hit is not a KO).
-    ///   - Punarma    (skillo) : when played (only if opposing active is Babi Ngepet),
-    ///                           the next Warga attack deals +50 damage; it persists
-    ///                           until that attack happens.
-    /// </summary>
+    /// <summary>Resolves legal actions and publishes the resulting match state.</summary>
+
     public class BattleManager
     {
         public CardDatabase Database { get; }
@@ -27,6 +14,9 @@ namespace TcgBattle.Gameplay
         public PlayerState Bot { get; } = new PlayerState { Side = Side.Bot, DisplayName = "Bot" };
 
         public Phase Phase { get; private set; } = Phase.Setup;
+        public int TurnNumber { get; private set; }
+        public Side? Winner { get; private set; }
+        private Side nextTurnAfterPromotion;
         public bool PlayerStartsFirst { get; private set; }
         public string StatusMessage { get; private set; } = "";
         public bool LastBabiNgepetStealHeads { get; private set; }
@@ -51,7 +41,7 @@ namespace TcgBattle.Gameplay
         public event Action<CardInstance, Side, int> OnSelfDamaged;    // recoil, side, damage
         public event Action<CardInstance, Side, int> OnHealed;         // in-play heal, side, amount
         public event Action<bool> OnCoinFlipped;                // playerStartsFirst
-        public event Action<Side> OnGameOver;                   // winner
+        public event Action<Side?> OnGameOver;                   // winner
 
         public BattleManager(CardDatabase database)
         {
@@ -64,21 +54,28 @@ namespace TcgBattle.Gameplay
 
         public void StartBattle()
         {
+            Phase = Phase.Setup;
             SetupPlayer(Player);
             SetupPlayer(Bot);
 
-            // Bot immediately chooses its starting active. Evolved cards may not be
-            // placed there directly, so it must pick a legal basic battle card.
-            Bot.Active = null;
-            var botActive = FindFirstLegalActiveCardInList(Bot.Hand);
-            if (botActive != null)
+            TurnNumber = 0;
+            Winner = null;
+            LastBabiNgepetStealHeads = false;
+            LastBabiNgepetStealGuaranteed = false;
+            Bot.Active = FindFirstLegalActiveCardInList(Bot.Hand);
+            if (Bot.Active != null)
             {
-                Bot.Hand.Remove(botActive);
-                Bot.Active = botActive;
+                Bot.Hand.Remove(Bot.Active);
+                Bot.Active.FaceDown = true;
+            }
+            for (int i = Bot.Hand.Count - 1; i >= 0 && Bot.Bench.Count < BattleRules.BenchLimit; i--)
+            {
+                var card = Bot.Hand[i];
+                if (BattleRules.CanEnterActiveDirectly(card))
+                    PlaceOnBench(Bot, card, true);
             }
 
             PlayerStartsFirst = UnityEngine.Random.value < 0.5f;
-            Phase = Phase.Setup;
             SetStatus("Koin dilempar...");
             OnCoinFlipped?.Invoke(PlayerStartsFirst);
             OnStateChanged?.Invoke();
@@ -114,7 +111,7 @@ namespace TcgBattle.Gameplay
                 DrawInternal(p);
 
             // Simple mulligan: guarantee at least one card that may legally start in
-            // the active slot (Warga Desa for the fire deck; any battle card for Dark).
+            // the active slot (Warga Desa, Pak Karta, or Mbok Sumi).
             int attempts = 0;
             while (!HandHasLegalStartingCard(p) && attempts < 10)
             {
@@ -176,22 +173,15 @@ namespace TcgBattle.Gameplay
             p.Hand[handIndex] = deckCard;
         }
 
-        /// <summary>UI calls this after the player picked a starting active from hand.</summary>
         public void ConfirmStartingActive(CardInstance card)
         {
             if (!CanSelectStartingActive(card))
                 return;
             Player.Hand.Remove(card);
             Player.Active = card;
-            OnPromoted?.Invoke(card, Side.Player);
+            card.FaceDown = true;
+            SetStatus("Tambahkan kartu Basic ke Cadangan atau mulai permainan.");
             OnStateChanged?.Invoke();
-            SetStatus(PlayerStartsFirst
-                ? $"{card.DisplayName} menjadi kartu aktifmu!"
-                : $"{card.DisplayName} menjadi kartu aktifmu. Bot bermain...");
-            if (PlayerStartsFirst)
-                BeginPlayerTurn();
-            else
-                BeginBotTurn();
         }
 
         public bool CanSelectStartingActive(CardInstance card)
@@ -200,43 +190,57 @@ namespace TcgBattle.Gameplay
                 && BattleRules.CanEnterActiveDirectly(card) && Player.Hand.Contains(card);
         }
 
-        // ------------------------------------------------------------------ turns
-
-        private void BeginPlayerTurn()
+        public bool FinishSetup()
         {
-            Phase = Phase.PlayerTurn;
-            Player.HasAttackedThisTurn = false;
-            HealActiveAtTurnStart(Player);
-            int energyBefore = Player.Energy;
-            bool discarded;
-            bool drew = DrawInternal(Player, out discarded);
-            Player.Energy = Mathf.Min(BattleRules.EnergyCap,
-                Player.Energy + BattleRules.EnergyPerTurn);
-            OnTurnStartedAnnounce(Side.Player, Player.Energy - energyBefore, drew, discarded);
+            if (Phase != Phase.Setup || Player.Active == null || Bot.Active == null)
+                return false;
+            foreach (var p in new[] { Player, Bot })
+            {
+                p.Active.FaceDown = false;
+                foreach (var card in p.Bench)
+                    card.FaceDown = false;
+            }
+            BeginTurn(PlayerStartsFirst ? Player : Bot);
+            return true;
+        }
+
+        private void BeginPlayerTurn() => BeginTurn(Player);
+        private void BeginBotTurn() => BeginTurn(Bot);
+
+        private void BeginTurn(PlayerState p, bool keepStatus = false)
+        {
+            TurnNumber++;
+            Phase = GetPhaseForSide(p.Side);
+            p.HasAttackedThisTurn = false;
+            p.HasRetreatedThisTurn = false;
+            bool discarded = false;
+            bool drew = false;
+            int energyBefore = p.Energy;
+            if (TurnNumber != 1)
+            {
+                drew = DrawInternal(p, out discarded);
+                p.Energy = Mathf.Min(BattleRules.EnergyCap, p.Energy + BattleRules.EnergyPerTurn);
+            }
+            HealAtTurnStart(p);
+            OnTurnStartedAnnounce(p.Side, p.Energy - energyBefore, drew, discarded, keepStatus);
             OnStateChanged?.Invoke();
         }
 
-        private void BeginBotTurn()
-        {
-            Phase = Phase.BotTurn;
-            Bot.HasAttackedThisTurn = false;
-            HealActiveAtTurnStart(Bot);
-            int energyBefore = Bot.Energy;
-            bool discarded;
-            bool drew = DrawInternal(Bot, out discarded);
-            Bot.Energy = Mathf.Min(BattleRules.EnergyCap,
-                Bot.Energy + BattleRules.EnergyPerTurn);
-            OnTurnStartedAnnounce(Side.Bot, Bot.Energy - energyBefore, drew, discarded);
-            OnStateChanged?.Invoke();
-        }
-
-        private void OnTurnStartedAnnounce(Side side, int energyGained, bool drew, bool discarded)
+        private void OnTurnStartedAnnounce(Side side, int energyGained, bool drew, bool discarded, bool keepStatus)
         {
             OnTurnEvent?.Invoke(side);
             OnEnergyChanged?.Invoke(side);
+            if (keepStatus)
+                return;
             if (side == Side.Bot)
             {
                 SetStatus("Giliran Bot...");
+                return;
+            }
+
+            if (TurnNumber == 1)
+            {
+                SetStatus("Giliran pertama: langsung ke fase utama.");
                 return;
             }
 
@@ -276,135 +280,92 @@ namespace TcgBattle.Gameplay
         public bool CanPlayToBench(CardInstance card, out string error)
         {
             error = null;
-            if (Phase != Phase.PlayerTurn)
-            {
-                error = "Bukan giliranmu.";
-                return false;
-            }
             if (card == null || !Player.Hand.Contains(card))
-            {
                 error = "Kartu tidak ada di tangan.";
-                return false;
-            }
-            if (card.IsSupport && IsOneShotSupport(card))
-            {
-                // handled by CanUseSupport
+            else if (Phase != Phase.PlayerTurn && (Phase != Phase.Setup || Player.Active == null))
+                error = "Pilih kartu Aktif terlebih dahulu.";
+            else if (Phase == Phase.Setup && !BattleRules.CanEnterActiveDirectly(card))
+                error = "Hanya kartu Basic yang bisa ditempatkan saat persiapan.";
+            else if (BattleRules.IsEvolutionOnly(card))
+                return CanEvolve(card, out error);
+            else if (IsOneShotSupport(card))
                 return CanUseOneShotSupport(card, out error);
-            }
-            if (card.IsSupport && card.Support.effect == Data.SupportEffect.TumbalAnakHandPassive)
-            {
-                error = "Tumbal Anak tetap di tangan dan dikorbankan saat Babi Ngepet menyerang.";
-                return false;
-            }
-            if (BattleRules.IsEvolutionOnly(card))
-            {
-                // Advanced Warga cards never go to the bench; they only replace
-                // their pre-evolution card in the active slot.
-                if (CanEvolve(card, out error))
-                    return true;
-                return false;
-            }
-            if (Player.Bench.Count >= BattleRules.BenchLimit)
-            {
-                error = "Bangku sudah penuh.";
-                return false;
-            }
-            return true;
+            else if (Player.Bench.Count >= BattleRules.BenchLimit)
+                error = "Cadangan sudah penuh.";
+            return error == null;
         }
 
         public bool CanEvolve(CardInstance card, out string error)
-        {
-            return CanEvolveForSide(Player, card, out error);
-        }
+            => CanEvolveForSide(Player, card, null, out error);
 
-        private bool CanEvolveForSide(PlayerState p, CardInstance card, out string error)
+        public bool CanEvolveOnto(CardInstance card, CardInstance target)
+            => CanEvolveForSide(Player, card, target, out _);
+
+        private bool CanEvolveForSide(PlayerState p, CardInstance card, CardInstance target, out string error)
         {
             error = null;
             if (Phase != GetPhaseForSide(p.Side))
-            {
                 error = "Bukan giliranmu.";
-                return false;
-            }
-            if (card == null || !p.Hand.Contains(card))
-            {
-                error = "Kartu tidak ada di tangan.";
-                return false;
-            }
-            if (!card.IsBattle || !BattleRules.IsEvolutionOnly(card))
-            {
-                error = "Kartu ini bukan kartu evolusi.";
-                return false;
-            }
-            if (p.Active == null)
-            {
-                error = "Tidak ada kartu aktif untuk berevolusi.";
-                return false;
-            }
-            if (p.Active.IsKnockedOut)
-            {
-                error = "Kartu aktif sudah pingsan.";
-                return false;
-            }
-            if (card.CardId == BattleRules.BabiNgepetId && !BenchContainsMbokSumi(p))
-            {
-                error = "Mbok Sumi harus ada di bangku agar Pak Karta bisa berevolusi.";
-                return false;
-            }
-
-            string source = BattleRules.EvolutionSource(card.CardId);
-            if (p.Active.CardId != source)
-            {
-                var sourceDef = Database.GetBattleCard(source);
-                string sourceName = sourceDef != null ? sourceDef.displayName : source;
-                error = $"{card.DisplayName} hanya bisa berevolusi dari {sourceName}.";
-                return false;
-            }
-            return true;
+            else if (TurnNumber <= 1)
+                error = "Tidak bisa berubah wujud pada giliran pertama.";
+            else if (card == null || !p.Hand.Contains(card) || !BattleRules.IsEvolutionOnly(card))
+                error = "Pilih kartu evolusi dari tangan.";
+            else if ((card.CardId == BattleRules.BabiNgepetId || card.CardId == BattleRules.SilumanBabiId)
+                && !BenchContainsMbokSumi(p))
+                error = "Mbok Sumi harus ada di Cadangan untuk berubah wujud.";
+            else if (target == null ? FindEvolutionSource(p, card) == null : !CanEvolveSource(p, target, card))
+                error = "Pilih wujud sebelumnya yang sudah berada di arena sejak giliran lalu.";
+            return error == null;
         }
 
-        /// <summary>
-        /// Evolve the active card using the matching card from hand. The hand card
-        /// becomes the active instance; the old active leaves play. Damage already
-        /// taken carries over against the evolved card's printed maximum. No extra
-        /// energy is charged (the requirement sheet only assigns energy to attacks/retreats).
-        /// </summary>
-        public bool Evolve(CardInstance card)
+        private CardInstance FindEvolutionSource(PlayerState p, CardInstance card)
         {
-            if (!CanEvolve(card, out var error))
-            {
-                if (error != null)
-                    SetStatus(error);
-                return false;
-            }
-            return EvolveInternal(Player, card);
+            if (CanEvolveSource(p, p.Active, card))
+                return p.Active;
+            return p.Bench.Find(target => CanEvolveSource(p, target, card));
         }
 
-        private bool EvolveInternal(PlayerState p, CardInstance card)
+        private bool CanEvolveSource(PlayerState p, CardInstance target, CardInstance next)
         {
-            var oldActive = p.Active;
-            int carriedHp = BattleRules.EvolutionHpAfterDamage(
-                oldActive.MaxHp, oldActive.CurrentHp, card.MaxHp);
+            return target != null && (target == p.Active || p.Bench.Contains(target)) && !target.IsKnockedOut
+                && target.CardId == BattleRules.EvolutionSource(next.CardId)
+                && target.PlacedTurn != TurnNumber && target.EvolvedTurn != TurnNumber
+                && BattleRules.EvolutionHpAfterDamage(target.MaxHp, target.CurrentHp, next.MaxHp) > 0;
+        }
 
-            // The current Warga line always grows in max HP, so this guard is
-            // unreachable with the shipped cards. It keeps future/edited data safe:
-            // never leave an active card at 0 HP without running the KO path.
-            if (carriedHp <= 0)
+        public bool Evolve(CardInstance card) => EvolveOnto(card, null);
+
+        public bool EvolveOnto(CardInstance card, CardInstance target)
+        {
+            if (!CanEvolveForSide(Player, card, target, out string error))
             {
-                SetStatus($"{card.DisplayName} tidak bisa berevolusi: HP hasil evolusi habis.");
+                SetStatus(error);
                 return false;
             }
+            return EvolveInternal(Player, card, target ?? FindEvolutionSource(Player, card));
+        }
 
+        private bool EvolveInternal(PlayerState p, CardInstance card, CardInstance previous)
+        {
             p.Hand.Remove(card);
-            card.CurrentHp = carriedHp;
-            p.Active = card;
-
-            // The form change is already authoritative here. The UI captures the old
-            // visuals synchronously, then plays the cosmetic reveal after the refresh.
-            OnEvolved?.Invoke(oldActive, card, p.Side);
-            OnPromoted?.Invoke(card, p.Side);
-            SetStatus(p.Side == Side.Player
-                ? $"{oldActive.DisplayName} berevolusi menjadi {card.DisplayName}! ({card.CurrentHp}/{card.MaxHp} HP)"
-                : $"Bot berevolusi: {oldActive.DisplayName} menjadi {card.DisplayName}! ({card.CurrentHp}/{card.MaxHp} HP)");
+            card.CurrentHp = BattleRules.EvolutionHpAfterDamage(previous.MaxHp, previous.CurrentHp, card.MaxHp);
+            card.PlacedTurn = previous.PlacedTurn;
+            card.EvolvedTurn = TurnNumber;
+            card.PreviousForms.AddRange(previous.PreviousForms);
+            previous.PreviousForms.Clear();
+            card.PreviousForms.Add(previous);
+            if (p.Active == previous)
+            {
+                p.Active = card;
+                OnEvolved?.Invoke(previous, card, p.Side);
+                OnPromoted?.Invoke(card, p.Side);
+            }
+            else
+            {
+                p.Bench[p.Bench.IndexOf(previous)] = card;
+                OnCardPlayedToBench?.Invoke(card, p.Side);
+            }
+            SetStatus($"{previous.DisplayName} berubah wujud menjadi {card.DisplayName}!");
             OnStateChanged?.Invoke();
             return true;
         }
@@ -427,557 +388,356 @@ namespace TcgBattle.Gameplay
             return false;
         }
 
-        /// <summary>
-        /// Playing a card from hand: battle cards and Mbok Sumi go to the bench;
-        /// Tumbal Anak stays in hand and is consumed when Babi Ngepet attacks;
-        /// one-shot supports take effect and leave play. Pasukan Obor / Amukan Warga
-        /// instead evolve the matching active card.
-        /// </summary>
         public bool PlayCardFromHand(CardInstance card)
         {
-            if (Phase != Phase.PlayerTurn || card == null || !Player.Hand.Contains(card))
+            if (!CanPlayToBench(card, out string error))
+            {
+                SetStatus(error);
                 return false;
-
+            }
             if (BattleRules.IsEvolutionOnly(card))
                 return Evolve(card);
-
-            if (card.IsSupport && IsOneShotSupport(card))
-            {
-                if (!CanUseOneShotSupport(card, out var why))
-                {
-                    SetStatus(why);
-                    return false;
-                }
-                Player.Hand.Remove(card);
-                ApplyOneShotSupport(Player, Bot, card);
-                OnSupportUsed?.Invoke(card, Side.Player);
-                OnStateChanged?.Invoke();
-                return true;
-            }
-
-            if (card.IsSupport && card.Support.effect == Data.SupportEffect.TumbalAnakHandPassive)
-            {
-                SetStatus("Tumbal Anak tetap di tangan dan dikorbankan saat Babi Ngepet menyerang.");
-                return false;
-            }
-
-            if (Player.Bench.Count >= BattleRules.BenchLimit)
-            {
-                SetStatus("Bangku sudah penuh.");
-                return false;
-            }
-            Player.Hand.Remove(card);
-            Player.Bench.Add(card);
-            OnCardPlayedToBench?.Invoke(card, Side.Player);
-            SetStatus(card.IsBattle
-                ? $"{card.DisplayName} diletakkan di bangku."
-                : $"{card.DisplayName} berjaga di bangku.");
-            OnStateChanged?.Invoke();
+            if (IsOneShotSupport(card))
+                return UseItem(Player, Bot, card);
+            PlaceOnBench(Player, card, Phase == Phase.Setup);
             return true;
+        }
+
+        private void PlaceOnBench(PlayerState p, CardInstance card, bool faceDown)
+        {
+            p.Hand.Remove(card);
+            card.FaceDown = faceDown;
+            card.PlacedTurn = TurnNumber;
+            p.Bench.Add(card);
+            if (!faceDown || p == Player)
+            {
+                OnCardPlayedToBench?.Invoke(card, p.Side);
+                SetStatus($"{card.DisplayName} diletakkan di Cadangan.");
+                OnStateChanged?.Invoke();
+            }
         }
 
         public bool CanRetreat(out string error)
         {
             error = null;
-            if (Phase != Phase.PlayerTurn)
-            {
-                error = "Bukan giliranmu.";
-                return false;
-            }
-            if (Player.Active == null)
-            {
-                error = "Tidak ada kartu aktif.";
-                return false;
-            }
-            if (Player.Bench.Count == 0)
-            {
-                error = "Bangku kosong.";
-                return false;
-            }
-            if (!BenchHasLegalActiveCard(Player))
-            {
-                error = "Tidak ada kartu bangku yang bisa menjadi aktif.";
-                return false;
-            }
-            if (Player.Energy < Player.Active.RetreatCost)
-            {
-                error = $"Butuh {Player.Active.RetreatCost} energi untuk mundur.";
-                return false;
-            }
-            return true;
-        }
-
-        private static bool BenchHasLegalActiveCard(PlayerState p)
-        {
-            foreach (var c in p.Bench)
-                if (BattleRules.CanEnterActiveDirectly(c))
-                    return true;
-            return false;
+            if (Phase != Phase.PlayerTurn || Player.Active == null)
+                error = "Bukan fase utamamu.";
+            else if (Player.HasRetreatedThisTurn)
+                error = "Sudah mundur giliran ini.";
+            else if (Player.Bench.Count == 0)
+                error = "Cadangan kosong.";
+            return error == null;
         }
 
         public bool Retreat()
-        {
-            if (!CanRetreat(out var error))
-            {
-                if (error != null)
-                    SetStatus(error);
-                return false;
-            }
-            var swap = FindFirstLegalActiveCardInList(Player.Bench);
-            if (swap == null)
-                return false;
-            Player.Energy -= Player.Active.RetreatCost;
-            var oldActive = Player.Active;
-            Player.Bench.Remove(swap);
-            Player.Active = swap;
-            Player.Bench.Add(oldActive);
-            OnPromoted?.Invoke(Player.Active, Side.Player);
-            OnRetreated?.Invoke(oldActive, Side.Player);
-            OnEnergyChanged?.Invoke(Side.Player);
-            SetStatus($"{oldActive.DisplayName} mundur. {Player.Active.DisplayName} kini aktif.");
-            OnStateChanged?.Invoke();
-            return true;
-        }
+            => RetreatTo(Player.Bench.Count > 0 ? Player.Bench[0] : null);
 
-        /// <summary>Retreat to a specific bench card (player clicks that bench card).</summary>
         public bool RetreatTo(CardInstance target)
         {
-            if (Phase != Phase.PlayerTurn || target == null || !Player.Bench.Contains(target))
-                return false;
-            if (!BattleRules.CanEnterActiveDirectly(target))
+            if (!CanRetreat(out string error))
             {
-                SetStatus(BattleRules.IsEvolutionOnly(target)
-                    ? $"{target.DisplayName} hanya bisa masuk posisi aktif lewat evolusi."
-                    : "Kartu pasif tidak bisa menjadi kartu aktif.");
+                SetStatus(error);
                 return false;
             }
-            if (!CanRetreat(out var error))
-            {
-                if (error != null)
-                    SetStatus(error);
+            if (target == null || !Player.Bench.Contains(target))
                 return false;
-            }
-            Player.Energy -= Player.Active.RetreatCost;
-            var oldActive = Player.Active;
-            Player.Bench.Remove(target);
-            Player.Active = target;
-            Player.Bench.Add(oldActive);
-            OnPromoted?.Invoke(target, Side.Player);
-            OnRetreated?.Invoke(oldActive, Side.Player);
-            OnEnergyChanged?.Invoke(Side.Player);
-            SetStatus($"{target.DisplayName} kini aktif.");
+            return RetreatInternal(Player, target);
+        }
+
+        private bool RetreatInternal(PlayerState p, CardInstance target)
+        {
+            var previous = p.Active;
+            p.HasRetreatedThisTurn = true;
+            p.Bench[p.Bench.IndexOf(target)] = previous;
+            p.Active = target;
+            OnPromoted?.Invoke(target, p.Side);
+            OnRetreated?.Invoke(previous, p.Side);
+            SetStatus($"{target.DisplayName} kini Aktif.");
             OnStateChanged?.Invoke();
             return true;
         }
 
-        public bool CanAttack(out string error)
+        public bool CanAttack(out string error) => CanAttack(0, out error);
+
+        public bool CanAttack(int skill, out string error) => CanAttack(Player, Bot, skill, out error);
+
+        private bool CanAttack(PlayerState p, PlayerState opponent, int skill, out string error)
         {
             error = null;
-            if (Phase != Phase.PlayerTurn)
-            {
-                error = "Bukan giliranmu.";
-                return false;
-            }
-            if (Player.Active == null)
-            {
-                error = "Tidak ada kartu aktif.";
-                return false;
-            }
-            if (Player.HasAttackedThisTurn)
-            {
-                error = "Sudah menyerang giliran ini.";
-                return false;
-            }
-            if (Player.Energy < Player.Active.AttackCost)
-            {
-                error = $"Butuh {Player.Active.AttackCost} energi untuk menyerang.";
-                return false;
-            }
-            if (Bot.Active == null)
-            {
-                error = "Lawan tidak punya kartu aktif.";
-                return false;
-            }
-            return true;
+            if (Phase != GetPhaseForSide(p.Side) || p.HasAttackedThisTurn)
+                error = "Bukan fase utamamu.";
+            else if (TurnNumber <= 1)
+                error = "Tidak bisa menyerang pada giliran pertama.";
+            else if (p.Active?.Battle == null || !p.Active.Battle.HasAttack(skill) || opponent.Active == null)
+                error = "Skill serangan tidak tersedia.";
+            else if (p.Energy < p.Active.Battle.SkillCost(skill))
+                error = $"Butuh {p.Active.Battle.SkillCost(skill)} energi.";
+            return error == null;
         }
 
-        public bool Attack()
+        public bool Attack() => Attack(0);
+
+        public bool Attack(int skill)
         {
-            if (!CanAttack(out var error))
+            if (!CanAttack(skill, out string error))
             {
-                if (error != null)
-                    SetStatus(error);
+                SetStatus(error);
                 return false;
             }
-            Player.Energy -= Player.Active.AttackCost;
-            Player.HasAttackedThisTurn = true;
-            ResolveAttack(Player, Bot);
-            OnEnergyChanged?.Invoke(Side.Player);
+            ResolveAttack(Player, Bot, skill);
             return true;
         }
-
-        // ------------------------------------------------------------------ bot hooks
 
         public bool BotPlayToBench(CardInstance card)
         {
-            if (BattleRules.IsEvolutionOnly(card))
+            if (Phase != Phase.BotTurn || card == null || !Bot.Hand.Contains(card))
                 return false;
-            return PlayCardInternal(Bot, Player, card);
+            if (IsOneShotSupport(card))
+                return UseItem(Bot, Player, card);
+            if (!BattleRules.CanEnterActiveDirectly(card) || Bot.Bench.Count >= BattleRules.BenchLimit)
+                return false;
+            PlaceOnBench(Bot, card, false);
+            return true;
         }
 
         public bool BotEvolve(CardInstance card)
         {
-            if (!CanEvolveForSide(Bot, card, out _))
-                return false;
-            return EvolveInternal(Bot, card);
+            return CanEvolveForSide(Bot, card, null, out _)
+                && EvolveInternal(Bot, card, FindEvolutionSource(Bot, card));
         }
 
         public bool BotRetreat()
-        {
-            if (Phase != Phase.BotTurn || Bot.Active == null || Bot.Bench.Count == 0)
-                return false;
-            var swap = FindFirstLegalActiveCardInList(Bot.Bench);
-            if (swap == null)
-                return false;
-            if (Bot.Energy < Bot.Active.RetreatCost)
-                return false;
-            Bot.Energy -= Bot.Active.RetreatCost;
-            var oldActive = Bot.Active;
-            Bot.Bench.Remove(swap);
-            Bot.Active = swap;
-            Bot.Bench.Add(oldActive);
-            OnPromoted?.Invoke(Bot.Active, Side.Bot);
-            OnRetreated?.Invoke(oldActive, Side.Bot);
-            OnEnergyChanged?.Invoke(Side.Bot);
-            SetStatus($"Bot mengundurkan {oldActive.DisplayName}.");
-            OnStateChanged?.Invoke();
-            return true;
-        }
+            => CanBotRetreat() && RetreatInternal(Bot, Bot.Bench[0]);
 
         public bool BotAttack()
         {
-            if (Phase != Phase.BotTurn || Bot.Active == null || Bot.HasAttackedThisTurn)
+            int skill = ChooseBotSkill();
+            if (skill < 0)
                 return false;
-            if (Bot.Energy < Bot.Active.AttackCost || Player.Active == null)
-                return false;
-            Bot.Energy -= Bot.Active.AttackCost;
-            Bot.HasAttackedThisTurn = true;
-            ResolveAttack(Bot, Player);
-            OnEnergyChanged?.Invoke(Side.Bot);
+            ResolveAttack(Bot, Player, skill);
             return true;
         }
 
-        public bool CanBotAttack()
+        private int ChooseBotSkill()
         {
-            if (Phase != Phase.BotTurn || Bot.Active == null || Bot.HasAttackedThisTurn)
-                return false;
-            return Bot.Energy >= Bot.Active.AttackCost && Player.Active != null;
+            for (int skill = 0; skill <= 1; skill++)
+                if (CanAttack(Bot, Player, skill, out _))
+                    return skill;
+            return -1;
         }
 
-        public bool CanBotRetreat()
+        public bool CanBotAttack() => ChooseBotSkill() >= 0;
+
+        public bool CanBotRetreat() => Phase == Phase.BotTurn && Bot.Active != null
+            && !Bot.HasRetreatedThisTurn && Bot.Bench.Count > 0;
+
+        public void BotEndTurn() => EndBotTurn();
+
+        private Phase GetPhaseForSide(Side side) => side == Side.Player ? Phase.PlayerTurn : Phase.BotTurn;
+
+        private void ResolveAttack(PlayerState attacker, PlayerState defender, int skill)
         {
-            if (Phase != Phase.BotTurn || Bot.Active == null || Bot.Bench.Count == 0)
-                return false;
-            if (!BenchHasLegalActiveCard(Bot))
-                return false;
-            return Bot.Energy >= Bot.Active.RetreatCost;
-        }
-
-        public void BotEndTurn()
-        {
-            if (Phase == Phase.BotTurn)
-                EndBotTurn();
-        }
-
-        private bool PlayCardInternal(PlayerState p, PlayerState opponent, CardInstance card)
-        {
-            if (Phase != GetPhaseForSide(p.Side) || card == null || !p.Hand.Contains(card))
-                return false;
-
-            if (card.IsSupport && IsOneShotSupport(card))
-            {
-                if (!CanUseOneShotSupportForSide(p, p == Bot ? Player : Bot, card, out var why))
-                    return false;
-                p.Hand.Remove(card);
-                ApplyOneShotSupport(p, p == Bot ? Player : Bot, card);
-                OnSupportUsed?.Invoke(card, p.Side);
-                OnStateChanged?.Invoke();
-                return true;
-            }
-
-            if (card.IsSupport && card.Support.effect == Data.SupportEffect.TumbalAnakHandPassive)
-                return false;
-            if (BattleRules.IsEvolutionOnly(card))
-                return false;
-            if (p.Bench.Count >= BattleRules.BenchLimit)
-                return false;
-            p.Hand.Remove(card);
-            p.Bench.Add(card);
-            OnCardPlayedToBench?.Invoke(card, p.Side);
-            SetStatus(p.Side == Side.Bot ? $"Bot meletakkan {card.DisplayName} di bangku." : $"{card.DisplayName} diletakkan di bangku.");
-            OnStateChanged?.Invoke();
-            return true;
-        }
-
-        private Phase GetPhaseForSide(Side side)
-        {
-            return side == Side.Player ? Phase.PlayerTurn : Phase.BotTurn;
-        }
-
-        // ------------------------------------------------------------------ attack resolution
-
-        private void ResolveAttack(PlayerState attacker, PlayerState defender)
-        {
-            if (attacker.Active == null || defender.Active == null)
-                return;
             var atkCard = attacker.Active;
             var defCard = defender.Active;
+            attacker.HasAttackedThisTurn = true;
+            attacker.Energy -= atkCard.Battle.SkillCost(skill);
+            OnEnergyChanged?.Invoke(attacker.Side);
 
             int bonus = attacker.NextAttackBonus;
             attacker.NextAttackBonus = 0;
+            if (atkCard.CardId == BattleRules.WargaEvolution2Id && skill == 0
+                && attacker.EnergyStolenOnTurn == TurnNumber - 1)
+                bonus += BattleRules.AmukanWargaRetaliation;
 
-            int damage = BattleRules.ComputeDamage(atkCard, defCard, bonus);
-            bool effective = BattleRules.IsSuperEffective(atkCard.Element, defCard.Element);
-
-            // The UI captures the pre-damage HP from this event, so it must fire before
-            // the defender's HP is mutated.
-            OnAttack?.Invoke(atkCard, attacker.Side, defCard, damage, effective);
-
+            int damage = BattleRules.ComputeDamage(atkCard, defCard, bonus, skill);
+            OnAttack?.Invoke(atkCard, attacker.Side, defCard, damage, false);
             defCard.CurrentHp = Mathf.Max(0, defCard.CurrentHp - damage);
-            string effectNote = ApplyAttackEffects(attacker, defender, atkCard);
+            string effectNote = ApplyAttackEffects(attacker, defender, atkCard, skill);
+            SetStatus($"{atkCard.Battle.SkillName(skill)}: {damage} damage. {effectNote}".TrimEnd());
 
             if (defCard.IsKnockedOut)
-            {
-                attacker.Points++;
-                OnKnockedOut?.Invoke(defCard, defender.Side);
-                OnScoreChanged?.Invoke(attacker.Side, attacker.Points);
-                if (attacker.Points >= BattleRules.PointsToWin)
-                {
-                    EndGame(attacker.Side);
-                    OnStateChanged?.Invoke();
-                    return;
-                }
-                PromoteAfterKnockout(defender);
-                if (Phase == Phase.GameOver)
-                    return;
-            }
-            else
-            {
-                string hit = effective
-                    ? $"{atkCard.DisplayName} mendarat {damage} damage (2x)!"
-                    : $"{atkCard.DisplayName} mendarat {damage} damage.";
-                SetStatus(string.IsNullOrEmpty(effectNote) ? hit : $"{hit} {effectNote}");
-            }
+                KnockOut(defender, attacker, defCard);
+            if (atkCard.IsKnockedOut)
+                KnockOut(attacker, defender, atkCard);
 
-            // Siluman Babi's recoil is part of its attack. Resolve it after the
-            // defender's KO/promotion so the attack animation always has both slots.
-            if (atkCard.CardId == BattleRules.SilumanBabiId &&
-                ReferenceEquals(attacker.Active, atkCard))
-            {
-                int recoil = BattleRules.SilumanBabiRecoil;
-                atkCard.CurrentHp = Mathf.Max(0, atkCard.CurrentHp - recoil);
-                OnSelfDamaged?.Invoke(atkCard, attacker.Side, recoil);
-                if (atkCard.IsKnockedOut)
-                {
-                    defender.Points++;
-                    OnKnockedOut?.Invoke(atkCard, attacker.Side);
-                    OnScoreChanged?.Invoke(defender.Side, defender.Points);
-                    if (defender.Points >= BattleRules.PointsToWin)
-                    {
-                        EndGame(defender.Side);
-                        OnStateChanged?.Invoke();
-                        return;
-                    }
-                    PromoteAfterKnockout(attacker);
-                    if (Phase == Phase.GameOver)
-                        return;
-                }
-                else
-                {
-                    SetStatus($"{atkCard.DisplayName} menerima {recoil} damage dari serangannya sendiri.");
-                }
-            }
-
-            OnStateChanged?.Invoke();
+            if (CheckMatchEnd())
+                return;
+            FinishAction(defender.Side);
         }
 
-        /// <summary>
-        /// Secondary effects printed on the attacking card. They resolve after the
-        /// primary damage. The returned note is appended to the normal hit message.
-        /// </summary>
-        private string ApplyAttackEffects(PlayerState attacker, PlayerState defender, CardInstance atkCard)
+        private string ApplyAttackEffects(PlayerState attacker, PlayerState defender, CardInstance card, int skill)
         {
-            switch (atkCard.CardId)
+            switch (card.CardId)
             {
-                case "PK":
-                    bool discarded;
-                    bool drew = DrawInternal(attacker, out discarded);
-                    if (drew)
-                        return "Pak Karta mengambil 1 kartu dari draw pile.";
-                    return discarded ? "Tangan penuh: kartu yang diambil dibuang." : "Draw pile kosong.";
-
-                case "PO":
-                    if (attacker.Energy >= BattleRules.EnergyCap)
-                        return "Energi sudah penuh.";
+                case BattleRules.PakKartaId:
+                    if (DrawInternal(attacker, out bool discarded))
+                        return "Pak Karta mengambil 1 kartu.";
+                    return discarded ? "Tangan penuh: kartu dibuang." : "Dek kosong.";
+                case BattleRules.WargaEvolution1Id:
                     attacker.Energy = Mathf.Min(BattleRules.EnergyCap,
                         attacker.Energy + BattleRules.PasukanOborEnergyGain);
                     OnEnergyChanged?.Invoke(attacker.Side);
                     return "Pasukan Obor mendapatkan 1 energi.";
-
-                case "BN":
-                    return ResolveBabiNgepetSteal(attacker, defender);
-
-                case "AW":
-                    var benchNote = DamageBenchSupport(defender, BattleRules.MbokSumiId,
-                        BattleRules.AmukanWargaBenchDamage);
-                    return benchNote != null ? "Balas Dendam juga " + benchNote : null;
-
+                case BattleRules.BabiNgepetId:
+                    return ResolveBabiNgepetSteal(attacker, defender, true);
+                case BattleRules.SilumanBabiId when skill == 1:
+                    return ResolveBabiNgepetSteal(attacker, defender, false);
+                case BattleRules.SilumanBabiId:
+                    int recoil = BattleRules.SilumanBabiRecoil;
+                    card.CurrentHp = Mathf.Max(0, card.CurrentHp - recoil);
+                    OnSelfDamaged?.Invoke(card, attacker.Side, recoil);
+                    return $"{card.DisplayName} menerima {recoil} damage.";
                 default:
-                    return null;
+                    return "";
             }
         }
 
-        private string ResolveBabiNgepetSteal(PlayerState attacker, PlayerState defender)
+        private string ResolveBabiNgepetSteal(PlayerState attacker, PlayerState defender, bool canUseTumbal)
         {
-            LastBabiNgepetStealHeads = false;
-            LastBabiNgepetStealGuaranteed = false;
+            LastBabiNgepetStealGuaranteed = canUseTumbal && attacker.GuaranteedSteal;
+            if (canUseTumbal)
+                attacker.GuaranteedSteal = false;
+            LastBabiNgepetStealHeads = LastBabiNgepetStealGuaranteed || UnityEngine.Random.value < 0.5f;
+            if (!LastBabiNgepetStealHeads)
+                return "Lempar koin: angka.";
+            if (defender.Energy == 0)
+                return "Lawan tidak punya energi untuk dicuri.";
 
-            // Tumbal Anak: one copy is consumed so this attack's coin flip is
-            // guaranteed to steal energy. It is the owner's hand passive.
-            var tumbal = FindHandSupport(attacker, Data.SupportEffect.TumbalAnakHandPassive);
-            if (tumbal != null)
-            {
-                attacker.Hand.Remove(tumbal);
-                OnSupportUsed?.Invoke(tumbal, attacker.Side);
-                LastBabiNgepetStealGuaranteed = true;
-            }
-
-            bool heads = LastBabiNgepetStealGuaranteed || UnityEngine.Random.value < 0.5f;
-            LastBabiNgepetStealHeads = heads;
-            if (!heads)
-                return "Lempar koin: angka. Energi lawan tidak dicuri.";
-            if (defender.Energy <= 0)
-                return "Lempar koin: gambar, tetapi lawan tidak punya energi.";
-
-            defender.Energy = Mathf.Max(0, defender.Energy - BattleRules.BabiNgepetEnergySteal);
-            if (attacker.Energy < BattleRules.EnergyCap)
-                attacker.Energy++;
+            defender.Energy--;
+            defender.EnergyStolenOnTurn = TurnNumber;
+            attacker.Energy = Mathf.Min(BattleRules.EnergyCap, attacker.Energy + 1);
             OnEnergyChanged?.Invoke(defender.Side);
             OnEnergyChanged?.Invoke(attacker.Side);
-            return LastBabiNgepetStealGuaranteed
-                ? "Tumbal Anak: 1 energi lawan pasti dicuri!"
-                : "Lempar koin: gambar! 1 energi dicuri.";
+            return "1 energi lawan dicuri.";
         }
 
-        /// <summary>
-        /// Damage a named support card in a bench. Mbok Sumi is the only support with
-        /// printed HP today. A support that reaches 0 leaves play and scores no point.
-        /// </summary>
-        private string DamageBenchSupport(PlayerState owner, string cardId, int damage)
+        private void KnockOut(PlayerState owner, PlayerState opponent, CardInstance card)
         {
-            var target = FindBenchSupport(owner, cardId);
-            if (target == null)
-                return null;
-
-            target.CurrentHp = Mathf.Max(0, target.CurrentHp - damage);
-            OnSupportDamaged?.Invoke(target, owner.Side, damage);
-            if (target.IsKnockedOut)
-            {
-                owner.Bench.Remove(target);
-                OnSupportDestroyed?.Invoke(target, owner.Side);
-                return $"{target.DisplayName} di bangku lawan pingsan!";
-            }
-            return $"{target.DisplayName} di bangku lawan menerima {damage} damage " +
-                   $"({target.CurrentHp}/{target.MaxHp} HP).";
-        }
-
-        private void PromoteAfterKnockout(PlayerState p)
-        {
-            var next = FindPromotableBattleCard(p);
-            if (next != null)
-            {
-                PromoteToActive(p, next);
-                SetStatus($"{p.DisplayName}: kartu aktif pingsan! {next.DisplayName} maju.");
-            }
+            bool active = owner.Active == card;
+            if (active)
+                OnKnockedOut?.Invoke(card, owner.Side);
             else
-            {
-                SetStatus($"{p.DisplayName} kehabisan kartu!");
-                EndGame(p.Side == Side.Player ? Side.Bot : Side.Player);
-            }
-            OnStateChanged?.Invoke();
+                OnSupportDestroyed?.Invoke(card, owner.Side);
+
+            if (active)
+                owner.Active = null;
+            else
+                owner.Bench.Remove(card);
+            owner.Discard.AddRange(card.PreviousForms);
+            card.PreviousForms.Clear();
+            owner.Discard.Add(card);
+            opponent.Points++;
+            OnScoreChanged?.Invoke(opponent.Side, opponent.Points);
         }
 
-        private CardInstance FindPromotableBattleCard(PlayerState p)
+        private bool CheckMatchEnd()
         {
-            foreach (var c in p.Bench)
-                if (BattleRules.CanEnterActiveDirectly(c))
-                    return c;
-            if (p.Active == null)
-                foreach (var c in p.Hand)
-                    if (BattleRules.CanEnterActiveDirectly(c))
-                        return c;
-            return null;
+            bool playerScores = Player.Points >= BattleRules.PointsToWin;
+            bool botScores = Bot.Points >= BattleRules.PointsToWin;
+            if (playerScores || botScores)
+            {
+                EndGame(playerScores && botScores ? (Side?)null : playerScores ? Side.Player : Side.Bot);
+                return true;
+            }
+
+            bool playerOut = Player.Active == null && Player.Bench.Count == 0;
+            bool botOut = Bot.Active == null && Bot.Bench.Count == 0;
+            if (!playerOut && !botOut)
+                return false;
+            EndGame(playerOut && botOut ? (Side?)null : playerOut ? Side.Bot : Side.Player);
+            return true;
+        }
+
+        private void FinishAction(Side nextSide)
+        {
+            if (Bot.Active == null)
+                PromoteToActive(Bot, Bot.Bench[0]);
+            if (Player.Active == null)
+            {
+                nextTurnAfterPromotion = nextSide;
+                Phase = Phase.Promotion;
+                SetStatus("Pilih karakter Cadangan untuk maju ke posisi Aktif.");
+                OnStateChanged?.Invoke();
+                return;
+            }
+            BeginTurn(nextSide == Side.Player ? Player : Bot, keepStatus: true);
+        }
+
+        public bool PromotePlayer(CardInstance card)
+        {
+            if (Phase != Phase.Promotion || card == null || !Player.Bench.Contains(card))
+                return false;
+            PromoteToActive(Player, card);
+            BeginTurn(nextTurnAfterPromotion == Side.Player ? Player : Bot);
+            return true;
         }
 
         private void PromoteToActive(PlayerState p, CardInstance card)
         {
-            if (p.Bench.Contains(card))
-                p.Bench.Remove(card);
-            else
-                p.Hand.Remove(card);
+            p.Bench.Remove(card);
             p.Active = card;
             OnPromoted?.Invoke(card, p.Side);
         }
 
-        // ------------------------------------------------------------------ support card rules
-
         public static bool IsOneShotSupport(CardInstance card)
-        {
-            return card.IsSupport && (card.Support.effect == Data.SupportEffect.KucingLiarSingleShot
-                                      || card.Support.effect == Data.SupportEffect.PunarmaJumatLegiSingleShot);
-        }
+            => card != null && card.IsSupport && !card.IsCharacter;
 
         public bool CanUseOneShotSupport(CardInstance card, out string why)
-        {
-            return CanUseOneShotSupportForSide(Player, Bot, card, out why);
-        }
+            => CanUseItem(Player, Bot, card, out why);
 
-        private bool CanUseOneShotSupportForSide(PlayerState p, PlayerState opponent, CardInstance card, out string why)
+        private bool CanUseItem(PlayerState p, PlayerState opponent, CardInstance card, out string why)
         {
             why = null;
-            if (!card.IsSupport || !IsOneShotSupport(card))
-            {
-                why = "Bukan kartu sekali pakai.";
-                return false;
-            }
-            if (card.Support.effect == Data.SupportEffect.PunarmaJumatLegiSingleShot
-                && (opponent.Active == null || opponent.Active.CardId != "BN"))
-            {
-                why = "Punarma hanya bisa dipakai jika Babi Ngepet aktif di sisi lawan.";
-                return false;
-            }
-            if (card.Support.effect == Data.SupportEffect.KucingLiarSingleShot
+            if (Phase != GetPhaseForSide(p.Side) || !IsOneShotSupport(card) || !p.Hand.Contains(card))
+                why = "Kartu Item hanya bisa dimainkan dari tangan pada fase utama.";
+            else if (card.Support.effect == SupportEffect.PurnamaJumatLegiSingleShot
+                && opponent.Active?.CardId != BattleRules.BabiNgepetId)
+                why = "Purnama hanya bisa dipakai jika Babi Ngepet aktif di sisi lawan.";
+            else if (card.Support.effect == SupportEffect.KucingLiarSingleShot
                 && !BenchContainsMbokSumi(opponent))
-            {
-                why = "Kucing Liar hanya bisa dipakai jika Mbok Sumi ada di bangku lawan.";
-                return false;
-            }
-            return true;
+                why = "Kucing Liar membutuhkan Mbok Sumi di Cadangan lawan.";
+            else if (card.Support.effect == SupportEffect.TumbalAnakSingleShot && p.GuaranteedSteal)
+                why = "Tumbal Anak sudah aktif untuk serangan Babi Ngepet berikutnya.";
+            return why == null;
         }
 
-        private void ApplyOneShotSupport(PlayerState p, PlayerState opponent, CardInstance card)
+        private bool UseItem(PlayerState p, PlayerState opponent, CardInstance card)
         {
-            if (card.Support.effect == Data.SupportEffect.KucingLiarSingleShot)
+            if (!CanUseItem(p, opponent, card, out string why))
             {
-                string note = DamageBenchSupport(opponent, BattleRules.MbokSumiId, card.Support.effectValue);
-                if (note != null)
-                    SetStatus($"Kucing Liar menyerang Mbok Sumi di bangku lawan! {note}");
+                SetStatus(why);
+                return false;
             }
-            else if (card.Support.effect == Data.SupportEffect.PunarmaJumatLegiSingleShot)
+            p.Hand.Remove(card);
+            p.Discard.Add(card);
+            OnSupportUsed?.Invoke(card, p.Side);
+
+            switch (card.Support.effect)
             {
-                p.NextAttackBonus += card.Support.effectValue;
-                SetStatus($"Serangan berikutnya +{card.Support.effectValue} damage!");
+                case SupportEffect.KucingLiarSingleShot:
+                    var target = FindBenchSupport(opponent, BattleRules.MbokSumiId);
+                    int damage = card.Support.effectValue;
+                    target.CurrentHp = Mathf.Max(0, target.CurrentHp - damage);
+                    OnSupportDamaged?.Invoke(target, opponent.Side, damage);
+                    SetStatus($"Kucing Liar: {damage} damage ke Mbok Sumi.");
+                    if (target.IsKnockedOut)
+                    {
+                        KnockOut(opponent, p, target);
+                        if (CheckMatchEnd())
+                            return true;
+                    }
+                    break;
+                case SupportEffect.PurnamaJumatLegiSingleShot:
+                    p.NextAttackBonus += card.Support.effectValue;
+                    SetStatus($"Serangan Warga berikutnya +{card.Support.effectValue} damage!");
+                    break;
+                case SupportEffect.TumbalAnakSingleShot:
+                    p.GuaranteedSteal = true;
+                    SetStatus("Serangan Babi Ngepet berikutnya pasti berhasil mencuri energi.");
+                    break;
             }
+            OnStateChanged?.Invoke();
+            return true;
         }
 
         public static bool BenchContainsMbokSumi(PlayerState p)
@@ -1006,23 +766,25 @@ namespace TcgBattle.Gameplay
             return null;
         }
 
-        /// <summary>
-        /// Amukan Warga's printed passive: heal 20 HP at the start of its owner's turn.
-        /// It only applies while Amukan Warga is the active card.
-        /// </summary>
-        private void HealActiveAtTurnStart(PlayerState p)
+        private void HealAtTurnStart(PlayerState p)
         {
-            var active = p.Active;
-            if (active == null || !active.IsBattle ||
-                active.CardId != BattleRules.WargaEvolution2Id)
-                return;
-            if (active.IsKnockedOut || active.CurrentHp >= active.MaxHp)
-                return;
+            bool mendukung = p.Active?.CardId == BattleRules.MbokSumiId || BenchContainsMbokSumi(p);
+            HealCharacter(p, p.Active, mendukung);
+            foreach (var card in p.Bench)
+                HealCharacter(p, card, mendukung);
+        }
 
-            int healed = Mathf.Min(BattleRules.AmukanWargaHealPerTurn,
-                active.MaxHp - active.CurrentHp);
-            active.CurrentHp += healed;
-            OnHealed?.Invoke(active, p.Side, healed);
+        private void HealCharacter(PlayerState p, CardInstance card, bool mendukung)
+        {
+            if (card == null || card.IsKnockedOut)
+                return;
+            int amount = card.CardId == BattleRules.WargaEvolution1Id ? BattleRules.PasukanOborHealPerTurn
+                : card.CardId == BattleRules.BabiNgepetId && mendukung ? BattleRules.MbokSumiHealPerTurn : 0;
+            int healed = Mathf.Min(amount, card.MaxHp - card.CurrentHp);
+            if (healed <= 0)
+                return;
+            card.CurrentHp += healed;
+            OnHealed?.Invoke(card, p.Side, healed);
         }
 
         // ------------------------------------------------------------------ helpers
@@ -1063,6 +825,7 @@ namespace TcgBattle.Gameplay
             p.Deck.RemoveAt(p.Deck.Count - 1);
             if (p.Hand.Count >= BattleRules.HandLimit)
             {
+                p.Discard.Add(card);
                 discarded = true;
                 return false;
             }
@@ -1071,11 +834,13 @@ namespace TcgBattle.Gameplay
             return true;
         }
 
-        private void EndGame(Side winner)
+        private void EndGame(Side? winner)
         {
             Phase = Phase.GameOver;
-            SetStatus(winner == Side.Player ? "KAMU MENANG!" : "BOT MENANG!");
+            Winner = winner;
+            SetStatus(winner == null ? "SERI!" : winner == Side.Player ? "KAMU MENANG!" : "BOT MENANG!");
             OnGameOver?.Invoke(winner);
+            OnStateChanged?.Invoke();
         }
 
         private void SetStatus(string message)

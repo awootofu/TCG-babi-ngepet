@@ -4,11 +4,7 @@ using UnityEngine.EventSystems;
 
 namespace TcgBattle.UI
 {
-    /// <summary>
-    /// Drag events for a hand CardView only. It is added to hand cards by
-    /// HandController, so board cards, the opponent's hidden hand and deck backs
-    /// never become draggable. Disable the component when dragging is not legal.
-    /// </summary>
+    /// <summary>Forwards pointer gestures from a card to its hand or board controller.</summary>
     public class CardDragHandler : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
     {
         public CardView View { get; private set; }
